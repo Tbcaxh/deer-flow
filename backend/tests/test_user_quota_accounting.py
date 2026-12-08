@@ -1,0 +1,200 @@
+"""Quota accounting against a real schema.
+
+The router tests stub the accounting out; this suite proves the accounting
+itself: that the migration applies, that the window sum reads exactly the runs
+the period covers, and that admission rejects an exhausted account with the
+structured 429 the frontend renders.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.gateway import quota as quota_mod
+from deerflow.persistence import bootstrap
+from deerflow.persistence.quota.model import QuotaRequestRow
+from deerflow.persistence.run.model import RunRow
+from deerflow.persistence.user.model import UserRow
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture
+async def sf(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'quota.db'}")
+    await bootstrap.bootstrap_schema(engine, backend="sqlite")
+    # Match the engine's own factory (expire_on_commit=False): the service
+    # reads attributes off rows it just committed, and a plain factory would
+    # turn that read into lazy IO inside a sync accessor.
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    # The service resolves the process-wide factory; point it at this database.
+    monkeypatch.setattr(quota_mod, "get_session_factory", lambda: session_factory)
+    try:
+        yield session_factory
+    finally:
+        await engine.dispose()
+
+
+async def _user(sf, *, quota_tokens: int | None = None, period: str = "monthly") -> str:
+    user_id = str(uuid4())
+    async with sf() as session:
+        session.add(UserRow(id=user_id, email=f"{user_id[:8]}@example.com", system_role="user", needs_setup=False, token_version=0, quota_tokens=quota_tokens, quota_period=period))
+        await session.commit()
+    return user_id
+
+
+async def _run(sf, user_id: str, tokens: int, *, created_at: datetime | None = None, operation_kind: str = "run") -> None:
+    async with sf() as session:
+        row = RunRow(
+            run_id=str(uuid4()),
+            thread_id=str(uuid4()),
+            user_id=user_id,
+            status="success",
+            operation_kind=operation_kind,
+            total_tokens=tokens,
+        )
+        if created_at is not None:
+            row.created_at = created_at
+        session.add(row)
+        await session.commit()
+
+
+def _this_month(now: datetime | None = None) -> datetime:
+    now = now or datetime.now(UTC)
+    return now.replace(day=1, hour=1, minute=0, second=0, microsecond=0)
+
+
+async def test_monthly_window_sums_only_the_current_month(sf):
+    user_id = await _user(sf, quota_tokens=1000)
+    await _run(sf, user_id, 300)
+    await _run(sf, user_id, 200)
+    # Last month: outside a monthly window, so it must not count.
+    await _run(sf, user_id, 5000, created_at=_this_month() - timedelta(days=3))
+
+    status = await quota_mod.status_for_user(user_id)
+
+    assert status is not None
+    assert status.used_tokens == 500
+    assert status.remaining_tokens == 500
+    assert not status.exhausted
+    assert status.resets_at is not None and status.resets_at > datetime.now(UTC)
+
+
+async def test_total_window_sums_all_history(sf):
+    user_id = await _user(sf, quota_tokens=1000, period="total")
+    await _run(sf, user_id, 300)
+    await _run(sf, user_id, 900, created_at=_this_month() - timedelta(days=60))
+
+    status = await quota_mod.status_for_user(user_id)
+
+    assert status is not None
+    assert status.used_tokens == 1200
+    assert status.exhausted
+    assert status.resets_at is None
+
+
+async def test_bookkeeping_rows_are_not_billed(sf):
+    user_id = await _user(sf, quota_tokens=100)
+    await _run(sf, user_id, 40)
+    await _run(sf, user_id, 900, operation_kind="coordination")
+
+    status = await quota_mod.status_for_user(user_id)
+
+    assert status is not None and status.used_tokens == 40
+
+
+async def test_unlimited_account_is_never_exhausted(sf):
+    user_id = await _user(sf, quota_tokens=None)
+    await _run(sf, user_id, 10_000_000)
+
+    status = await quota_mod.status_for_user(user_id)
+
+    assert status is not None
+    assert status.unlimited and status.remaining_tokens is None
+    await quota_mod.enforce_run_quota(user_id)
+
+
+async def test_exhausted_account_is_rejected_at_admission(sf):
+    user_id = await _user(sf, quota_tokens=100)
+    await _run(sf, user_id, 100)
+
+    with pytest.raises(HTTPException) as excinfo:
+        await quota_mod.enforce_run_quota(user_id)
+
+    assert excinfo.value.status_code == 429
+    detail = excinfo.value.detail
+    assert detail["code"] == "quota_exceeded"
+    assert detail["used_tokens"] == 100
+    assert detail["quota_tokens"] == 100
+
+
+async def test_unknown_account_and_missing_id_pass_through(sf):
+    # Synthetic principals (auth-disabled mode, channel workers) have no row.
+    await quota_mod.enforce_run_quota(str(uuid4()))
+    await quota_mod.enforce_run_quota(None)
+
+
+async def test_batch_statuses_mix_periods(sf):
+    monthly = await _user(sf, quota_tokens=1000, period="monthly")
+    total = await _user(sf, quota_tokens=1000, period="total")
+    await _run(sf, monthly, 100)
+    await _run(sf, monthly, 4000, created_at=_this_month() - timedelta(days=40))
+    await _run(sf, total, 700)
+    await _run(sf, total, 800, created_at=_this_month() - timedelta(days=40))
+
+    statuses = await quota_mod.statuses_for_users([monthly, total])
+
+    assert statuses[monthly].used_tokens == 100
+    assert statuses[total].used_tokens == 1500
+
+
+async def test_repeat_request_supersedes_the_open_one(sf):
+    user_id = await _user(sf, quota_tokens=None)
+
+    first = await quota_mod.create_request(user_id, 50_000, "initial ask")
+    second = await quota_mod.create_request(user_id, 80_000, "raised the ask")
+
+    async with sf() as session:
+        rows = (await session.execute(select(QuotaRequestRow).where(QuotaRequestRow.user_id == user_id).order_by(QuotaRequestRow.created_at))).scalars().all()
+    assert len(rows) == 2, "the earlier ask is superseded, not overwritten"
+    by_id = {row.id: row for row in rows}
+    assert by_id[first["id"]].status == "superseded"
+    assert by_id[second["id"]].status == "pending"
+    assert by_id[first["id"]].requested_tokens == 50_000, "a superseded row keeps what was asked at the time"
+    assert by_id[first["id"]].reason == "initial ask"
+    assert first["id"] != second["id"] and second["requested_tokens"] == 80_000
+
+    inbox = await quota_mod.list_requests(status="pending")
+    assert [item["id"] for item in inbox] == [second["id"]], "only the open ask reaches the admin inbox"
+
+    history = await quota_mod.list_requests(user_id=user_id)
+    assert [item["user_email"] for item in history] == [f"{user_id[:8]}@example.com"] * 2, "the inbox carries the applicant's address, not a bare id"
+
+    decided = await quota_mod.decide_request(second["id"], approve=True, decided_by=str(uuid4()))
+
+    assert decided is not None
+    assert decided["status"] == "approved"
+    assert decided["granted_tokens"] == 80_000
+
+    status = await quota_mod.status_for_user(user_id)
+    assert status is not None and status.quota_tokens == 80_000
+
+    with pytest.raises(ValueError):
+        await quota_mod.decide_request(second["id"], approve=False, decided_by=str(uuid4()))
+
+
+async def test_rejection_leaves_the_allowance_untouched(sf):
+    user_id = await _user(sf, quota_tokens=1000)
+    request = await quota_mod.create_request(user_id, 90_000, None)
+
+    await quota_mod.decide_request(request["id"], approve=False, decided_by=str(uuid4()))
+
+    status = await quota_mod.status_for_user(user_id)
+    assert status is not None and status.quota_tokens == 1000
