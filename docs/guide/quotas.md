@@ -60,16 +60,28 @@ problem into an outage.
 ## Request/approval flow
 
 A user posts a requested amount and an optional reason. One request per account
-stays open: a repeat ask updates that row instead of queueing a second one, so
-the admin inbox does not inflate. Approval sets the account's **absolute**
-allowance (the amount the operator grants, defaulting to the ask) in the same
-transaction that records the decision — a quota is an allowance for a period, not
-a delta, and replaying deltas is the only way to answer "how much does this user
-have" otherwise.
+stays open, so the admin inbox does not inflate when someone taps the button
+three times; the earlier open ask is marked `superseded` rather than
+overwritten, so the history still shows what was asked before and when. The
+inbox reads `status=pending` and sees only the open ask.
 
-Deleting an account removes its `quota_requests` rows and the account itself.
-Threads, runs and files are retained: they are the record of what the account
-did, and destroying them is a separate, explicit decision.
+Both sides read the same rows: the account sees its own history at
+`GET /api/v1/quota/requests`, the operator sees every account's at
+`GET /api/v1/admin/quota-requests?status=approved|rejected|superseded|all`. Each
+row carries the applicant, the requested and granted amounts, the reason, the
+submit time, and — once decided — who decided and when. Applicant and decider
+emails are joined at read time, not copied into the row, because an address can
+change after the fact.
+
+Approval sets the account's **absolute** allowance (the amount the operator
+grants, defaulting to the ask) in the same transaction that records the decision
+— a quota is an allowance for a period, not a delta, and replaying deltas is the
+only way to answer "how much does this user have" otherwise.
+
+Deleting an account removes its `quota_requests` rows and the account itself, so
+the audit trail for that account ends there. Threads, runs and files are
+retained: they are the record of what the account did, and destroying them is a
+separate, explicit decision.
 
 ## UI
 

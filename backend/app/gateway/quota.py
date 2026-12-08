@@ -286,9 +286,11 @@ async def list_requests(*, user_id: str | None = None, status: str | None = None
     """Request history newest first, with applicant and decider emails.
 
     Emails are joined rather than copied into the row: an operator reading the
-    inbox needs to know who asked, and an account's address can change. An
-    outer join keeps the row when the account is gone — a deleted user's ask
-    still has to appear in the audit trail, carrying its raw ``user_id``.
+    inbox needs to know who asked, and an account's address can change. The
+    join is outer so a row whose account is missing still renders, carrying its
+    raw ``user_id`` — deleting an account removes its requests, but a row can
+    outlive the lookup in other paths (synthetic principals, or a decision
+    attributed to an account removed later).
     """
     sf = _session_factory()
     applicant = aliased(UserRow)
