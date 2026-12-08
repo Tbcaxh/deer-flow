@@ -2492,7 +2492,6 @@ export interface Translations {
     approve: string;
     reject: string;
     loadFailed: string;
-    applicant: string;
     decidedBy: string;
     statusAll: string;
   };

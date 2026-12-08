@@ -3026,7 +3026,6 @@ export const enUS: Translations = {
     approve: "Approve",
     reject: "Reject",
     loadFailed: "Could not load the account list.",
-    applicant: "Applicant",
     decidedBy: "Decided by",
     statusAll: "All",
   },

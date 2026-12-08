@@ -2839,7 +2839,6 @@ export const zhCN: Translations = {
     approve: "批准",
     reject: "拒绝",
     loadFailed: "无法加载账号列表。",
-    applicant: "申请人",
     decidedBy: "审批人",
     statusAll: "全部",
   },

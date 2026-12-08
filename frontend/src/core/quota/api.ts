@@ -154,7 +154,9 @@ export const loadQuotaRequests = (
     | "all" = "pending",
 ): Promise<QuotaRequest[]> =>
   request(
-    `/api/v1/admin/quota-requests?status=${status}`,
+    // The console filters client-side across statuses, so it asks for one wide
+    // page (the server caps the limit at 500) instead of re-querying per tab.
+    `/api/v1/admin/quota-requests?status=${status}&limit=500`,
     z
       .object({ requests: z.array(quotaRequestSchema) })
       .transform((data) => data.requests),
