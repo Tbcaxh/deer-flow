@@ -86,12 +86,23 @@ export function QuotaAllowanceCard() {
     <Card>
       <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
         <h2 className="text-sm font-medium">{text.title}</h2>
-        <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>
-          {text.requestMore}
-        </Button>
+        {/* An unlimited account has no cap to raise, so asking for more has
+            nothing to grant. Offering the form would end in a decision that
+            changes nothing. */}
+        {!unlimited && (
+          <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>
+            {text.requestMore}
+          </Button>
+        )}
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
+          <p>
+            <span className="text-muted-foreground">{text.total}: </span>
+            {unlimited
+              ? text.unlimited
+              : (status.quota_tokens ?? 0).toLocaleString(locale)}
+          </p>
           <p>
             <span className="text-muted-foreground">{text.used}: </span>
             {status.used_tokens.toLocaleString(locale)}

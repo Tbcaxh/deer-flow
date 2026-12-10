@@ -13,8 +13,6 @@ export const ROUTES = [
   "/login",
   "/workspace/chats",
   `/workspace/chats/${DEMO_THREAD_ID}`,
-  "/en/docs",
-  "/blog/posts",
 ];
 
 /**

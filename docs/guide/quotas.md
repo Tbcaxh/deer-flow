@@ -67,25 +67,46 @@ inbox reads `status=pending` and sees only the open ask.
 
 Both sides read the same rows: the account sees its own history at
 `GET /api/v1/quota/requests`, the operator sees every account's at
-`GET /api/v1/admin/quota-requests?status=approved|rejected|superseded|all`. Each
-row carries the applicant, the requested and granted amounts, the reason, the
-submit time, and — once decided — who decided and when. Applicant and decider
-emails are joined at read time, not copied into the row, because an address can
-change after the fact.
+`GET /api/v1/admin/quota-requests?status=approved|rejected|superseded|cancelled|all`.
+Each row carries the applicant, the requested amount, the granted increment, the
+reason, the submit time, and — once decided — who decided and when. Live emails
+win while an account exists; the snapshot on the row answers for accounts deleted
+afterwards, so the history never renders a bare UUID.
 
-Approval sets the account's **absolute** allowance (the amount the operator
-grants, defaulting to the ask) in the same transaction that records the decision
-— a quota is an allowance for a period, not a delta, and replaying deltas is the
-only way to answer "how much does this user have" otherwise.
+Approval **adds** the granted amount (defaulting to the ask) to the account's
+allowance in the same transaction that records the decision, and the row stores
+that increment. A grant is an increase: replacing the number would shrink an
+account that had already spent what it had — a user with 10 000 spent who is
+granted 1 000 must end up with 11 000 available, not 1 000. So
+`users.quota_tokens` reads as the sum of everything granted, and the increment is
+applied in SQL so two approvals cannot lose one of the additions.
 
-Deleting an account removes its `quota_requests` rows and the account itself, so
-the audit trail for that account ends there. Threads, runs and files are
-retained: they are the record of what the account did, and destroying them is a
+An account whose allowance is `NULL` (unlimited) has no number to add to:
+approving a request from it records the decision and leaves the account
+unlimited, because a grant must never quietly impose a cap. To set an absolute
+allowance — including on an unlimited account — use
+`PUT /api/v1/admin/users/{id}/quota`, which stays a separate operation.
+
+Deleting an account keeps its `quota_requests` rows. They are the record of what
+was asked and what an operator granted, which is what a later audit asks about,
+so each row carries a snapshot of the applicant's and the decider's address and
+stays readable after the account is gone. An open request is closed
+(`cancelled`) rather than left pending, because nobody can decide it once the
+applicant no longer exists. Threads, runs and files are retained for the same
+reason: they are the record of what the account did, and destroying them is a
 separate, explicit decision.
 
 ## UI
 
-`/workspace/admin` (sidebar entry visible to admins) holds the account table,
-inline allowance editing, password reset, deletion and the pending-request
-inbox. The allowance card at the top of `/workspace/usage` is the user's side:
-what is left, when it resets, and the request form.
+The operator console is its own surface at `/admin`, reached from the sidebar
+entry above "Settings", which only an administrator sees. It sits outside the
+workspace shell: the platform sidebar is replaced by the console rail, which
+lists "Users" (`/admin/users`) and "Quota requests" (`/admin/requests`) and ends
+with the way back to the platform. Each section renders on the right of that
+rail. `/admin` itself forwards to `/admin/users`, and `/workspace/admin` forwards
+there too so old bookmarks keep working; a signed-in non-admin who opens any of
+these paths is sent to `/workspace`. The users page holds the account table,
+account suspend/restore, inline allowance editing, password reset and deletion;
+the requests page holds the pending inbox and the full history. The allowance
+card at the top of `/workspace/usage` is the user's side: what is left, when it
+resets, and the request form.

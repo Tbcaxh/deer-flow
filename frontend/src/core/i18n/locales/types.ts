@@ -1484,13 +1484,6 @@ export interface Translations {
 
   // Workspace
   workspace: {
-    officialWebsite: string;
-    githubTooltip: string;
-    settingsAndMore: string;
-    visitGithub: string;
-    reportIssue: string;
-    contactUs: string;
-    about: string;
     logout: string;
     gatewayUnavailable: string;
     gatewayUnavailableRetrying: string;
@@ -2015,33 +2008,15 @@ export interface Translations {
       keyOrCapabilities: string;
       invalidModel: string;
     };
-    users: {
-      title: string;
-      description: string;
-      adminOnly: string;
-      loading: string;
-      failed: string;
-      reload: string;
-      empty: string;
-      email: string;
-      role: string;
-      status: string;
-      active: string;
-      disabled: string;
-      disable: string;
-      enable: string;
-      updateFailed: string;
-    };
     sections: {
       models: string;
-      users: string;
       account: string;
       appearance: string;
       channels: string;
+      openPlatform: string;
       memory: string;
       subagents: string;
       notification: string;
-      about: string;
     };
     memory: {
       title: string;
@@ -2360,6 +2335,15 @@ export interface Translations {
       invalidArchive: string;
       archiveTooLarge: string;
       installFailed: string;
+      installAlreadyExists: string;
+      installAlreadyExistsHint: string;
+      deleteSkill: string;
+      deleteSkillTitle: string;
+      deleteSuccess: string;
+      deleteSkillDescription: string;
+      deleteFailed: string;
+      deleteNotFound: string;
+      toggleAdminRequired: string;
     };
     notification: {
       title: string;
@@ -2445,7 +2429,6 @@ export interface Translations {
     continueWith: (provider: string) => string;
     noAccountSignUp: string;
     haveAccountSignIn: string;
-    backToHome: string;
     networkError: string;
     serviceUnavailableTitle: string;
     serviceUnavailableDescription: string;
@@ -2462,12 +2445,51 @@ export interface Translations {
       registration_password_too_short: string;
     };
   };
+  openPlatform: {
+    title: string;
+    description: string;
+    add: string;
+    addTitle: string;
+    editTitle: string;
+    platformName: string;
+    platformNamePlaceholder: string;
+    platformKey: string;
+    platformKeyHint: string;
+    platformKeyRenameHint: string;
+    baseUrl: string;
+    baseUrlPlaceholder: string;
+    baseUrlHint: string;
+    token: string;
+    tokenPlaceholder: string;
+    tokenKeepHint: string;
+    tokenSaved: string;
+    showToken: string;
+    hideToken: string;
+    revealFailed: string;
+    defaultEndpoint: string;
+    loading: string;
+    save: string;
+    saving: string;
+    cancel: string;
+    edit: string;
+    remove: string;
+    removeConfirm: string;
+    required: string;
+    empty: string;
+    emptyPms: string;
+    loadFailed: string;
+    saveFailed: string;
+    removeFailed: string;
+  };
   admin: {
     title: string;
     description: string;
     adminOnly: string;
-    usersTab: string;
-    requestsTab: string;
+    navUsers: string;
+    navRequests: string;
+    backToPlatform: string;
+    usersDescription: string;
+    requestsDescription: string;
     email: string;
     role: string;
     quota: string;
@@ -2476,6 +2498,8 @@ export interface Translations {
     monthly: string;
     total: string;
     disabled: string;
+    disable: string;
+    enable: string;
     save: string;
     delete: string;
     deleteConfirm: string;
@@ -2494,9 +2518,11 @@ export interface Translations {
     loadFailed: string;
     decidedBy: string;
     statusAll: string;
+    deletedAccount: string;
   };
   quota: {
     title: string;
+    total: string;
     used: string;
     remaining: string;
     unlimited: string;
@@ -2515,5 +2541,6 @@ export interface Translations {
     statusApproved: string;
     statusRejected: string;
     statusSuperseded: string;
+    statusCancelled: string;
   };
 }

@@ -131,6 +131,7 @@ Each guide is the full reference for its topic. Open the one you need.
 | File attachments, downloads and Office previews | [File Previews](docs/guide/file-previews.md) |
 | Token usage dashboard, workspace, chat archive | [Workspace UI](docs/guide/workspace.md) |
 | Per-user token quotas, admin console, increase requests | [Token Quotas](docs/guide/quotas.md) |
+| Per-account tokens for external platforms (PMS and others) | [Open Platform Credentials](docs/guide/open-platform.md) |
 | Terminal workbench | [Terminal Workbench (TUI)](docs/guide/tui.md) |
 | Personal access tokens, stream actions, embedded Python client | [API Access and Python Client](docs/guide/api-and-client.md) |
 | Trace correlation, LangSmith, Langfuse, Monocle | [Tracing and Observability](docs/guide/observability.md) |

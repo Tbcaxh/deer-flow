@@ -38,6 +38,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
 from app.gateway.auth.models import User
+from app.gateway.auth_disabled import AUTH_SOURCE_SESSION
 from app.gateway.authz import AuthContext, Permissions
 from deerflow.runtime.user_context import reset_current_user, set_current_user
 
@@ -83,6 +84,12 @@ class _StubAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         user = self._user_factory()
         request.state.user = user
+        # Production middleware records where the identity came from, and
+        # ``get_current_user_from_request`` trusts ``state.user`` only for a
+        # known source. Stamp the session source so routes that authenticate
+        # instead of checking admin (per-user installs, personal MCP) resolve
+        # the same user here as they do in production.
+        request.state.auth_source = AUTH_SOURCE_SESSION
         request.state.auth = AuthContext(user=user, permissions=list(_STUB_PERMISSIONS))
         if not self._bind_current_user:
             return await call_next(request)

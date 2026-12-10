@@ -4,6 +4,7 @@ import {
   DownloadIcon,
   LoaderIcon,
   SparklesIcon,
+  TrashIcon,
   UploadIcon,
 } from "lucide-react";
 import dynamic from "next/dynamic";
@@ -15,9 +16,10 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogDescription,
 } from "@/components/ui/dialog";
 import {
   Empty,
@@ -37,6 +39,7 @@ import {
   SkillRequestError,
 } from "@/core/skills/api";
 import {
+  useDeleteSkill,
   useEnableSkill,
   useSkills,
   useUploadSkillArchive,
@@ -98,11 +101,42 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
   const [filter, setFilter] = useState<string>("public");
   const { mutate: enableSkill, isPending: isEnabling } = useEnableSkill();
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
+  const [pendingDeletion, setPendingDeletion] = useState<Skill | null>(null);
+  const { mutate: deleteSkillMutation, isPending: isDeleting } =
+    useDeleteSkill();
+  const handleConfirmDelete = () => {
+    if (pendingDeletion === null) return;
+    const name = pendingDeletion.name;
+    deleteSkillMutation(name, {
+      onSuccess: () => {
+        setPendingDeletion(null);
+        setSelectedSkill(null);
+        toast.success(t.settings.skills.deleteSuccess.replace("{name}", name));
+      },
+      onError: (error) => {
+        setPendingDeletion(null);
+        if (error instanceof SkillRequestError && error.status === 404) {
+          toast.error(t.settings.skills.deleteNotFound);
+        } else if (
+          error instanceof SkillRequestError &&
+          error.isAdminRequired
+        ) {
+          toast.error(t.settings.skills.adminRequired);
+        } else {
+          toast.error(
+            error instanceof Error
+              ? error.message
+              : t.settings.skills.deleteFailed,
+          );
+        }
+      },
+    });
+  };
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { mutateAsync: uploadSkillArchive, isPending: isUploading } =
     useUploadSkillArchive();
   const isArchiveUploadDisabled =
-    isUploading || !isAdmin || env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true";
+    isUploading || env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true";
   const filteredSkills = useMemo(
     () =>
       skills.filter((skill) => {
@@ -145,7 +179,13 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
         toast.error(result.message || t.settings.skills.installFailed);
       }
     } catch (error) {
-      if (error instanceof SkillRequestError && error.isAdminRequired) {
+      if (error instanceof SkillRequestError && error.status === 409) {
+        // The archive's frontmatter name already belongs to a skill in this
+        // user's custom tree. Say so instead of surfacing the raw 409 detail.
+        toast.error(t.settings.skills.installAlreadyExists, {
+          description: t.settings.skills.installAlreadyExistsHint,
+        });
+      } else if (error instanceof SkillRequestError && error.isAdminRequired) {
         toast.error(t.settings.skills.installAdminRequired);
       } else if (error instanceof SkillRequestError && error.status === 413) {
         toast.error(t.settings.skills.archiveTooLarge);
@@ -214,23 +254,21 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
             className="sr-only"
             onChange={handleSkillArchive}
           />
-          {isAdmin && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={isArchiveUploadDisabled}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {isUploading ? (
-                <LoaderIcon className="size-4 animate-spin" />
-              ) : (
-                <UploadIcon className="size-4" />
-              )}
-              {isUploading
-                ? t.settings.skills.installingArchive
-                : t.settings.skills.installFromFile}
-            </Button>
-          )}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={isArchiveUploadDisabled}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            {isUploading ? (
+              <LoaderIcon className="size-4 animate-spin" />
+            ) : (
+              <UploadIcon className="size-4" />
+            )}
+            {isUploading
+              ? t.settings.skills.installingArchive
+              : t.settings.skills.installFromFile}
+          </Button>
           <Button size="sm" onClick={handleCreateSkill}>
             <SparklesIcon className="size-4" />
             {t.settings.skills.createSkill}
@@ -253,18 +291,16 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
               {t.capabilities.communityDescription}
             </EmptyDescription>
           </EmptyHeader>
-          {isAdmin && (
-            <EmptyContent>
-              <Button
-                variant="outline"
-                disabled={isArchiveUploadDisabled}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <UploadIcon />
-                {t.settings.skills.installFromFile}
-              </Button>
-            </EmptyContent>
-          )}
+          <EmptyContent>
+            <Button
+              variant="outline"
+              disabled={isArchiveUploadDisabled}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <UploadIcon />
+              {t.settings.skills.installFromFile}
+            </Button>
+          </EmptyContent>
         </Empty>
       ) : filteredSkills.length === 0 ? (
         <EmptySkill onCreateSkill={handleCreateSkill} />
@@ -272,6 +308,10 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {filteredSkills.map((skill) => {
             const presentation = presentSkill(skill, locale);
+            // Public skills persist to the deployment-wide config, so only an
+            // administrator may toggle them. Custom, legacy and integration
+            // skills write the caller's own state file and are theirs to toggle.
+            const isPublicSkillLocked = skill.category === "public" && !isAdmin;
             return (
               <CapabilityCard
                 key={skill.name}
@@ -315,13 +355,21 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
                   checked={skill.enabled}
                   disabled={
                     env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true" ||
-                    !isAdmin ||
+                    isPublicSkillLocked ||
                     isEnabling
                   }
                   onCheckedChange={(enabled) =>
                     enableSkill(
                       { skillName: skill.name, enabled },
-                      { onError: (error) => toast.error(error.message) },
+                      {
+                        onError: (error) =>
+                          toast.error(
+                            error instanceof SkillRequestError &&
+                              error.isAdminRequired
+                              ? t.settings.skills.toggleAdminRequired
+                              : error.message,
+                          ),
+                      },
                     )
                   }
                 />
@@ -358,6 +406,26 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
                   {selectedSkill.license || sourceLabel(selectedSkill)}
                 </span>
                 <div className="flex gap-2">
+                  {selectedSkill.category === "custom" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-destructive hover:text-destructive"
+                      disabled={
+                        env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true" ||
+                        isDeleting
+                      }
+                      onClick={() => {
+                        // Close the details dialog first: stacking two modals
+                        // splits the focus trap between them for no benefit.
+                        setPendingDeletion(selectedSkill);
+                        setSelectedSkill(null);
+                      }}
+                    >
+                      <TrashIcon className="size-4" />
+                      {t.settings.skills.deleteSkill}
+                    </Button>
+                  )}
                   {isAdmin && selectedSkill.category === "custom" && (
                     <Button
                       size="sm"
@@ -374,6 +442,44 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
                   )}
                 </div>
               </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={pendingDeletion !== null}
+        onOpenChange={(open) => !open && setPendingDeletion(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          {pendingDeletion && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{t.settings.skills.deleteSkillTitle}</DialogTitle>
+                <DialogDescription>
+                  {t.settings.skills.deleteSkillDescription.replace(
+                    "{name}",
+                    presentSkill(pendingDeletion, locale).title,
+                  )}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  disabled={isDeleting}
+                  onClick={() => setPendingDeletion(null)}
+                >
+                  {t.common.cancel}
+                </Button>
+                <Button
+                  variant="destructive"
+                  disabled={isDeleting}
+                  onClick={handleConfirmDelete}
+                >
+                  {isDeleting
+                    ? t.common.loading
+                    : t.settings.skills.deleteSkill}
+                </Button>
+              </DialogFooter>
             </>
           )}
         </DialogContent>

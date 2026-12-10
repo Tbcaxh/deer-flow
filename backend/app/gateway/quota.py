@@ -26,11 +26,17 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import aliased
 
 from deerflow.persistence.engine import get_session_factory
-from deerflow.persistence.quota.model import QuotaRequestRow
+from deerflow.persistence.quota.model import (
+    REQUEST_APPROVED,
+    REQUEST_PENDING,
+    REQUEST_REJECTED,
+    REQUEST_SUPERSEDED,
+    QuotaRequestRow,
+)
 from deerflow.persistence.run.model import RunRow
 from deerflow.persistence.user.model import UserRow
 
@@ -40,12 +46,9 @@ PERIOD_MONTHLY = "monthly"
 PERIOD_TOTAL = "total"
 PERIODS = (PERIOD_MONTHLY, PERIOD_TOTAL)
 
-REQUEST_PENDING = "pending"
-REQUEST_APPROVED = "approved"
-REQUEST_REJECTED = "rejected"
-# A newer ask replaced this one before an operator decided it. Kept rather than
-# overwritten so the history still shows what was asked earlier and when.
-REQUEST_SUPERSEDED = "superseded"
+# Request states are defined with the model so the user repository can close an
+# open ask when its account is deleted without importing this module. They are
+# imported here because the routers read them from this module.
 
 # Only real chat runs count. Coordination/bookkeeping rows share the table but
 # spend no model tokens, and counting them would inflate the bill.
@@ -231,11 +234,12 @@ async def enforce_run_quota(user_id: str | None) -> None:
 # ── Increase requests ────────────────────────────────────────────────────
 
 
-def _row_to_request(row: QuotaRequestRow, *, user_email: str | None = None, decided_by_email: str | None = None) -> dict:
+def _row_to_request(row: QuotaRequestRow, *, user_email: str | None = None, decided_by_email: str | None = None, user_deleted: bool = False) -> dict:
     return {
         "id": row.id,
         "user_id": row.user_id,
         "user_email": user_email,
+        "user_deleted": user_deleted,
         "requested_tokens": row.requested_tokens,
         "reason": row.reason,
         "status": row.status,
@@ -257,9 +261,13 @@ async def create_request(user_id: str, requested_tokens: int, reason: str | None
     "what did this account ask for before, and when" survives the edit. Rows
     are ordered by ``created_at``, which is enough to read the sequence; no
     pointer to the replacing row is stored because nothing needs to walk it.
+
+    The applicant's address is copied onto the row: the request has to stay
+    readable after the account is deleted, and a join cannot answer that.
     """
     sf = _session_factory()
     async with sf() as session:
+        applicant = await session.get(UserRow, user_id)
         open_requests = (
             await session.execute(
                 select(QuotaRequestRow).where(
@@ -273,30 +281,30 @@ async def create_request(user_id: str, requested_tokens: int, reason: str | None
         row = QuotaRequestRow(
             id=str(uuid4()),
             user_id=user_id,
+            user_email=applicant.email if applicant is not None else None,
             requested_tokens=requested_tokens,
             reason=reason,
             status=REQUEST_PENDING,
         )
         session.add(row)
         await session.commit()
-        return _row_to_request(row)
+        return _row_to_request(row, user_email=row.user_email)
 
 
 async def list_requests(*, user_id: str | None = None, status: str | None = None, limit: int = 100) -> list[dict]:
-    """Request history newest first, with applicant and decider emails.
+    """Request history newest first, with applicant and decider addresses.
 
-    Emails are joined rather than copied into the row: an operator reading the
-    inbox needs to know who asked, and an account's address can change. The
-    join is outer so a row whose account is missing still renders, carrying its
-    raw ``user_id`` — deleting an account removes its requests, but a row can
-    outlive the lookup in other paths (synthetic principals, or a decision
-    attributed to an account removed later).
+    The live address wins while the account exists — it is the one an operator
+    would message today. The snapshot on the row answers for accounts that were
+    deleted afterwards, which is the case this history exists for. ``user_deleted``
+    tells the console which of the two it is looking at, so a removed account is
+    labelled rather than silently renamed.
     """
     sf = _session_factory()
     applicant = aliased(UserRow)
     decider = aliased(UserRow)
     stmt = (
-        select(QuotaRequestRow, applicant.email, decider.email)
+        select(QuotaRequestRow, applicant.id, applicant.email, decider.email)
         .join(applicant, applicant.id == QuotaRequestRow.user_id, isouter=True)
         .join(decider, decider.id == QuotaRequestRow.decided_by, isouter=True)
         .order_by(QuotaRequestRow.created_at.desc())
@@ -308,17 +316,34 @@ async def list_requests(*, user_id: str | None = None, status: str | None = None
         stmt = stmt.where(QuotaRequestRow.status == status)
     async with sf() as session:
         rows = (await session.execute(stmt)).all()
-    return [_row_to_request(row, user_email=user_email, decided_by_email=decided_by_email) for row, user_email, decided_by_email in rows]
+    return [
+        _row_to_request(
+            row,
+            user_email=live_email or row.user_email,
+            decided_by_email=live_decider_email or row.decided_by_email,
+            user_deleted=applicant_id is None,
+        )
+        for row, applicant_id, live_email, live_decider_email in rows
+    ]
 
 
 async def decide_request(request_id: str, *, approve: bool, decided_by: str, granted_tokens: int | None = None) -> dict | None:
     """Approve or reject one pending request.
 
-    Approval sets the account's absolute allowance (``granted_tokens`` when the
-    operator adjusted the ask, otherwise the requested amount) — a quota is an
-    allowance for a period, not a delta, and adding deltas would make "how much
-    does this user have" answerable only by replaying history. The decision row
-    keeps the amount so the change stays attributable.
+    Approval **adds** to the account's allowance (``granted_tokens`` when the
+    operator adjusted the ask, otherwise the requested amount) and the decision
+    row records that increment. A grant is an increase, so replacing the number
+    would shrink it: approving 1_000 for an account that already had 10_000 and
+    spent it must leave 11_000 available, not 1_000 — otherwise the account
+    reads as "10.0k used of 1.0k" and every run is blocked.
+
+    That makes ``users.quota_tokens`` the sum of everything ever granted, which
+    is the number an operator and the account both mean by "my allowance".
+
+    An account with ``quota_tokens IS NULL`` is unlimited, and there is no
+    number to add to; approving its request leaves the allowance unlimited
+    rather than quietly capping an account that had no cap. Setting an absolute
+    allowance stays a separate operation (``PUT /admin/users/{id}/quota``).
     """
     sf = _session_factory()
     async with sf() as session:
@@ -327,22 +352,34 @@ async def decide_request(request_id: str, *, approve: bool, decided_by: str, gra
             return None
         if row.status != REQUEST_PENDING:
             raise ValueError(f"request already {row.status}")
+        applicant = await session.get(UserRow, row.user_id)
+        decider = await session.get(UserRow, decided_by)
         row.status = REQUEST_APPROVED if approve else REQUEST_REJECTED
         row.decided_by = decided_by
         row.decided_at = _utc_now()
+        # Both addresses are copied onto the row at decision time: this row is
+        # the record of "who asked, who granted, how much", and it must stay
+        # readable once either account is deleted.
+        if applicant is not None:
+            row.user_email = applicant.email
+        if decider is not None:
+            row.decided_by_email = decider.email
         if approve:
             amount = granted_tokens if granted_tokens is not None else row.requested_tokens
             row.granted_tokens = amount
-            applicant = await session.get(UserRow, row.user_id)
-            if applicant is not None:
-                applicant.quota_tokens = amount
+            # The addition runs in SQL rather than read-modify-write, so two
+            # operators approving two requests for one account at the same time
+            # cannot lose one of the increments. The ``IS NOT NULL`` guard is
+            # what keeps an unlimited account unlimited.
+            await session.execute(
+                update(UserRow).where(UserRow.id == row.user_id, UserRow.quota_tokens.is_not(None)).values(quota_tokens=UserRow.quota_tokens + amount).execution_options(synchronize_session=False),
+            )
         await session.commit()
         # The console renders this response directly, so resolve both addresses
         # here rather than forcing the caller into a second round trip.
-        applicant = await session.get(UserRow, row.user_id)
-        decider = await session.get(UserRow, decided_by)
         return _row_to_request(
             row,
-            user_email=applicant.email if applicant is not None else None,
-            decided_by_email=decider.email if decider is not None else None,
+            user_email=applicant.email if applicant is not None else row.user_email,
+            decided_by_email=decider.email if decider is not None else row.decided_by_email,
+            user_deleted=applicant is None,
         )

@@ -1,9 +1,15 @@
 # Frontend (`frontend/`)
 
 The Next.js web interface: threads, streamed runs, artifacts, the workspace and
-its settings, and the documentation site. The directory map is in
-[README.md](README.md#project-structure). Visual and accessibility rules are in
-[DESIGN.md](DESIGN.md); read it before UI work.
+its settings. The directory map is in [README.md](README.md#project-structure).
+Visual and accessibility rules are in [DESIGN.md](DESIGN.md); read it before UI
+work.
+
+This deployment ships the product only. The upstream marketing surface — the
+landing page, the `/{lang}/docs` documentation site, the blog and the public
+showcase — has been removed, so `/` is an entry point that redirects to the
+workspace or to `/login`, and no route links to a vendor site, repository or
+issue tracker.
 
 Feature rules live next to the code. Read the guide for the area you change:
 

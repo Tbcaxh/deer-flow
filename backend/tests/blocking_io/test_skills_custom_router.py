@@ -54,8 +54,10 @@ def _isolate_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _admin_request() -> Request:
     # AuthMiddleware normally supplies this state; keep the real admin check.
+    # ``auth_source`` must be a known source, otherwise the strict dependency
+    # ignores the stamped user and tries to decode a session cookie instead.
     user = SimpleNamespace(id=UUID("11111111-2222-3333-4444-555555555555"), system_role="admin")
-    return Request({"type": "http", "headers": [], "state": {"user": user}})
+    return Request({"type": "http", "headers": [], "state": {"user": user, "auth_source": "session"}})
 
 
 def _install_skill() -> None:

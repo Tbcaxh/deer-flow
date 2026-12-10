@@ -593,6 +593,20 @@ days; an explicit `published_from` overrides that bound. Webz searches recent
 news rather than the general web: date filters cannot extend the provider's
 [documented 30-day coverage](https://docs.webz.io/docs/webz/news-search-api-response-format).
 
+## Installing Custom Skills
+
+Any signed-in user can install a `.skill` archive into their own custom skills: **Capability Center → Skills → Install .skill**, or the **Install** action on a `.skill` artifact a run produced. The archive is read from that user's own thread storage and the skill is written to that same user's tree, so installation never crosses accounts; the deterministic SkillScan and review-model checks still gate the content. Installing a skill whose frontmatter `name` already exists in the caller's tree returns `409`, which the UI reports as "this skill already exists" instead of a generic failure.
+
+Editing a skill's content, viewing its history, rolling it back, exporting it and reloading the catalog stay administrator-only, because those endpoints expose raw content or rewrite the shared skill tree. Enabling and deleting are covered below.
+
+## Managing Your Own Skills
+
+The skills a user installs are theirs to manage. In **Capability Center → Skills**, the switch on a card enables or disables that skill, and **View details → Delete** removes it after a confirmation. Both write only the caller's own storage: the enabled state goes to `users/<id>/skills/_skill_states.json` and the deletion removes `users/<id>/skills/custom/<name>/`, so one account cannot reach another's tree.
+
+Public skills are the exception. Their enabled state lives in the deployment-wide `extensions_config.json` and shapes every user's prompt, so only an administrator can toggle them; the switch is disabled for everyone else. Legacy shared skills and managed integration skills can be toggled per user but not deleted, and deleting a built-in reports a pointer to create your own shadowing copy instead. A deletion is recorded in the skill's `.history` file, so an administrator can still restore it.
+
+Editing a skill's content, viewing its history, rolling it back and exporting it remain administrator-only.
+
 ## Exporting Custom Skills
 
 Administrators can export their own custom skills from **Capability Center → Skills → My skills → View details → Export**. Review the file list and declared environment requirements, then choose **Download .skill**. The archive contains the currently saved skill, including supporting files and empty directories; disabled skills can also be exported. If the skill changes after preview, refresh the file list before downloading. Import the archive on another DeerFlow instance with **Install .skill**; existing-name conflicts and normal installation security checks still apply.

@@ -47,10 +47,12 @@ pytestmark = pytest.mark.asyncio
 
 
 def _admin_request() -> SimpleNamespace:
-    # ``require_admin_user`` reads ``request.state.user``; AuthMiddleware normally
-    # stamps it. A SimpleNamespace is enough for the direct-call tests.
+    # ``get_current_user_from_request`` / ``require_admin_user`` read
+    # ``request.state.user`` and the stamped ``auth_source``; AuthMiddleware
+    # normally supplies both. ``auth_source="session"`` keeps the stub on the
+    # real-authenticated path instead of falling back to cookie decoding.
     user = SimpleNamespace(id=UUID("11111111-2222-3333-4444-555555555555"), system_role="admin")
-    return SimpleNamespace(state=SimpleNamespace(user=user))
+    return SimpleNamespace(state=SimpleNamespace(user=user, auth_source="session"))
 
 
 def _make_skill(name: str, *, enabled: bool) -> Skill:

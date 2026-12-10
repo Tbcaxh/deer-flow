@@ -1,31 +1,38 @@
 """Authorization regression tests for the skills router.
 
-Custom skill SKILL.md content is injected into every user's agent system
-prompt. The mutating endpoints that write global shared state (install,
-toggle PUBLIC skills, edit/delete custom skill content, and the endpoints
-that expose raw custom-skill content/history) must be admin-only, matching
-the MCP router which guards the equivalent global extensions_config mutations
-with ``require_admin_user``.
+Skill install is a **per-user write**: the archive comes from the caller's own
+thread storage and the target directory is derived from the caller's identity,
+so every authenticated user may install into their own custom tree. This
+matches agent-managed writes under ``skill_evolution``, which already reach the
+same directory with the same static and model scans.
 
-Under per-user skill isolation, ``list_custom_skills`` is open to all
-authenticated users (they see only their own custom skills), but all other
-custom-skill endpoints remain admin-only because they write global state
-(install writes to the shared archive, toggle writes extensions_config.json
-for PUBLIC skills, and edit/delete modify the on-disk skill tree).
+Managing an installed skill is the same per-user write: toggling a custom,
+legacy or integration skill writes the caller's own ``_skill_states.json`` and
+deleting a custom skill removes it from ``users/<id>/skills/custom/``. Both are
+open to any authenticated user, which closes the loop "you can install it, you
+can remove it".
 
-These tests pin the access-control boundary: a normal authenticated
-(non-admin) user must receive 403 on every guarded endpoint.
+The endpoints that write global shared state stay admin-only: toggling PUBLIC
+skills writes ``extensions_config.json``, and the endpoints that expose or
+mutate raw custom-skill content/history plus the catalog reload remain guarded,
+because those change what every tenant's agent sees.
+
+These tests pin both halves of that boundary: a normal authenticated
+(non-admin) user must receive 403 on every guarded endpoint, and must reach the
+handler on the per-user endpoints.
 """
 
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from types import SimpleNamespace
 from uuid import uuid4
 
 from _router_auth_helpers import make_authed_test_app
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.datastructures import FormData, UploadFile
 
 from app.gateway.auth.models import User
 from app.gateway.deps import get_config
@@ -50,21 +57,19 @@ def _make_app(*, system_role: str) -> FastAPI:
 
 
 # (method, path, json_body) for every endpoint that must require admin.
-# Under per-user skill isolation, list_custom_skills is open to normal users
-# (they see only their own skills), so it is NOT in this list.
-# All other mutating endpoints write/read global shared state and must be
-# admin-only. PUT /api/skills/{name} is included: toggling enabled writes
-# the shared extensions_config.json (for PUBLIC skills) and changes every
-# tenant's injected skill set.
+# Install and per-user management (toggle of a custom/legacy/integration skill,
+# DELETE of a custom skill) are deliberately absent: they write only the
+# caller's own storage. ``PUT /api/skills/{name}`` stays in this file's scope,
+# but only for PUBLIC skills -- see
+# ``test_non_admin_public_toggle_still_requires_admin`` below, because the
+# handler has to resolve the skill before it knows which state file it would
+# write.
 _GUARDED_ENDPOINTS = [
-    ("post", "/api/skills/install", {"thread_id": "t1", "path": "mnt/user-data/outputs/x.skill"}),
     ("post", "/api/skills/reload", None),
     ("get", "/api/skills/custom/demo", None),
     ("put", "/api/skills/custom/demo", {"content": "---\nname: demo\ndescription: hijacked\n---\n"}),
-    ("delete", "/api/skills/custom/demo", None),
     ("get", "/api/skills/custom/demo/history", None),
     ("post", "/api/skills/custom/demo/rollback", {"history_index": -1}),
-    ("put", "/api/skills/demo", {"enabled": False}),
 ]
 
 
@@ -82,25 +87,52 @@ def test_non_admin_is_forbidden_on_all_mutating_skills_endpoints():
             assert resp.status_code == 403, f"{method.upper()} {path} expected 403 for non-admin, got {resp.status_code}"
 
 
-def test_non_admin_upload_is_rejected_before_multipart_parsing(monkeypatch):
+def test_non_admin_install_reaches_the_handler(monkeypatch):
+    """Install is open to normal users, so the request must pass the auth gate
+    and fail later on its own merits instead of returning 403.
+    """
+    reached = False
+
+    def _resolve_thread_path(thread_id, virtual_path):
+        nonlocal reached
+        reached = True
+        raise FileNotFoundError(virtual_path)
+
+    monkeypatch.setattr(skills_router, "resolve_thread_virtual_path", _resolve_thread_path)
+    app = _make_app(system_role="user")
+
+    with TestClient(app) as client:
+        response = client.post("/api/skills/install", json={"thread_id": "thread-1", "path": "mnt/user-data/outputs/demo.skill"})
+
+    assert response.status_code == 404, response.text
+    assert reached is True
+
+
+def test_non_admin_upload_still_authenticates_before_multipart_parsing(monkeypatch):
+    """Authentication still runs before the body is buffered; the difference is
+    that a signed-in member now gets past it.
+
+    A filename without the ``.skill`` suffix fails validation after parsing, so
+    a 400 with ``parse_called`` proves this member's upload was processed.
+    """
     parse_called = False
 
-    async def _unexpected_parse(request):
+    async def _fake_parse(request):
         nonlocal parse_called
         parse_called = True
-        raise AssertionError("multipart parsing ran before the admin guard")
+        return FormData([("archive", UploadFile(filename="demo.zip", file=BytesIO(b"archive bytes")))])
 
-    monkeypatch.setattr(skills_router, "_parse_skill_archive_form", _unexpected_parse)
+    monkeypatch.setattr(skills_router, "_parse_skill_archive_form", _fake_parse)
     app = _make_app(system_role="user")
 
     with TestClient(app) as client:
         response = client.post(
             "/api/skills/install/upload",
-            files={"archive": ("demo.skill", b"archive bytes", "application/octet-stream")},
+            files={"archive": ("demo.zip", b"archive bytes", "application/octet-stream")},
         )
 
-    assert response.status_code == 403
-    assert parse_called is False
+    assert response.status_code == 400
+    assert parse_called is True
 
 
 def test_basic_skill_listing_stays_open_to_normal_users(monkeypatch):
@@ -194,3 +226,64 @@ def test_enable_toggle_allowed_for_admin(monkeypatch, tmp_path):
     written = json.loads(config_path.read_text(encoding="utf-8"))
     assert written["middlewares"] == ["pkg:Middleware"]
     assert written["mcpInterceptors"] == ["pkg.interceptor:build"]
+
+
+def test_non_admin_public_toggle_still_requires_admin(monkeypatch):
+    """A PUBLIC skill writes the shared extensions_config.json, so the toggle
+    must stay admin-only even though the endpoint itself admits members.
+
+    The same branch also covers the non-user-scoped storage fallback, which
+    would write that shared file for a non-public skill: the fake storage here
+    is a ``SimpleNamespace``, so both conditions hold at once.
+    """
+    from pathlib import Path
+
+    from deerflow.skills.types import Skill
+
+    def _load_skills(*, enabled_only: bool):
+        return [
+            Skill(
+                name="demo",
+                description="d",
+                license="MIT",
+                skill_dir=Path("/tmp/demo"),
+                skill_file=Path("/tmp/demo/SKILL.md"),
+                relative_path=Path("demo"),
+                category="public",
+                enabled=True,
+            )
+        ]
+
+    monkeypatch.setattr(skills_router, "_get_user_skill_storage", lambda cfg: SimpleNamespace(load_skills=_load_skills))
+    app = _make_app(system_role="user")
+
+    with TestClient(app) as client:
+        response = client.put("/api/skills/demo", json={"enabled": False})
+
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == skills_router._ADMIN_REQUIRED_DETAIL
+
+
+def test_non_admin_delete_reaches_the_handler(monkeypatch):
+    """Deleting a custom skill is a per-user write, so a member must get past
+    the auth gate and fail later on its own merits instead of returning 403.
+
+    The fake storage reports "not found", which the handler answers with 404 --
+    proof that it ran with no admin check in front of it.
+    """
+    reached = False
+
+    class _Storage:
+        def delete_custom_skill(self, name, *, history_meta=None):
+            nonlocal reached
+            reached = True
+            raise FileNotFoundError(name)
+
+    monkeypatch.setattr(skills_router, "_get_user_skill_storage", lambda cfg: _Storage())
+    app = _make_app(system_role="user")
+
+    with TestClient(app) as client:
+        response = client.delete("/api/skills/custom/demo")
+
+    assert response.status_code == 404, response.text
+    assert reached is True

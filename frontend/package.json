@@ -6,7 +6,7 @@
   "scripts": {
     "catalog:sync": "node scripts/sync-capability-catalog.mjs",
     "demo:save": "node scripts/save-demo.js",
-    "build": "next build && pnpm run search:index",
+    "build": "next build",
     "check": "eslint . --ext .ts,.tsx && tsc --noEmit",
     "dev": "node scripts/dev.mjs",
     "format": "prettier --check .",
@@ -15,7 +15,6 @@
     "lint:fix": "eslint . --ext .ts,.tsx --fix",
     "perf:check": "node scripts/measure-route-assets.mjs --check",
     "preview": "pnpm run build && next start",
-    "search:index": "node scripts/build-search-index.mjs",
     "start": "next start",
     "test": "rstest",
     "test:e2e": "playwright test",

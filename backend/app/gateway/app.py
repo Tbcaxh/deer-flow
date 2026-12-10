@@ -1512,6 +1512,12 @@ This gateway provides runtime endpoints for agent runs plus custom endpoints for
     app.include_router(quota_router.router)
     app.include_router(quota_router.admin_router)
 
+    # Per-user open platform credentials (/api/v1/open-platform): each account
+    # configures its own token, so no shared secret is visible to other users.
+    from app.gateway.routers import open_platform as open_platform_router
+
+    app.include_router(open_platform_router.router)
+
     # Feedback API is mounted at /api/threads/{thread_id}/runs/{run_id}/feedback
     app.include_router(feedback.router)
 

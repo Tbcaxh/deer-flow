@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.gateway import quota as quota_mod
+from app.gateway.auth.repositories.sqlite import SQLiteUserRepository
 from deerflow.persistence import bootstrap
 from deerflow.persistence.quota.model import QuotaRequestRow
 from deerflow.persistence.run.model import RunRow
@@ -156,7 +157,7 @@ async def test_batch_statuses_mix_periods(sf):
 
 
 async def test_repeat_request_supersedes_the_open_one(sf):
-    user_id = await _user(sf, quota_tokens=None)
+    user_id = await _user(sf, quota_tokens=20_000)
 
     first = await quota_mod.create_request(user_id, 50_000, "initial ask")
     second = await quota_mod.create_request(user_id, 80_000, "raised the ask")
@@ -184,10 +185,69 @@ async def test_repeat_request_supersedes_the_open_one(sf):
     assert decided["granted_tokens"] == 80_000
 
     status = await quota_mod.status_for_user(user_id)
-    assert status is not None and status.quota_tokens == 80_000
+    assert status is not None
+    assert status.quota_tokens == 100_000, "the grant adds to what the account already had"
+    assert status.remaining_tokens == 100_000
 
     with pytest.raises(ValueError):
         await quota_mod.decide_request(second["id"], approve=False, decided_by=str(uuid4()))
+
+
+async def test_approval_adds_to_the_allowance_instead_of_replacing_it(sf):
+    """Approving must not shrink the allowance to the newest ask.
+
+    The reported symptom: an account with 10k that had spent 10k asked for 1k,
+    the operator approved, and the console read "10.0k used of 1.0k" with every
+    run blocked.
+    """
+    user_id = await _user(sf, quota_tokens=10_000)
+    await _run(sf, user_id, 10_000)
+    request = await quota_mod.create_request(user_id, 1_000, "ran out")
+
+    await quota_mod.decide_request(request["id"], approve=True, decided_by=str(uuid4()))
+
+    status = await quota_mod.status_for_user(user_id)
+    assert status is not None
+    assert status.quota_tokens == 11_000, "the allowance is the sum of the grants, not the last one"
+    assert status.used_tokens == 10_000
+    assert status.remaining_tokens == 1_000
+    await quota_mod.enforce_run_quota(user_id)  # the admission gate lets the account run again
+
+
+async def test_a_reduced_grant_adds_only_what_was_granted(sf):
+    user_id = await _user(sf, quota_tokens=5_000)
+    request = await quota_mod.create_request(user_id, 50_000, "big ask")
+
+    await quota_mod.decide_request(request["id"], approve=True, decided_by=str(uuid4()), granted_tokens=7_000)
+
+    status = await quota_mod.status_for_user(user_id)
+    assert status is not None and status.quota_tokens == 12_000
+
+
+async def test_successive_approvals_stack_on_the_running_total(sf):
+    """Each approval adds to what the account already has, not to its first number."""
+    user_id = await _user(sf, quota_tokens=10_000)
+    admin_id = str(uuid4())
+
+    for amount in (1_000, 2_500):
+        request = await quota_mod.create_request(user_id, amount, None)
+        await quota_mod.decide_request(request["id"], approve=True, decided_by=admin_id)
+
+    status = await quota_mod.status_for_user(user_id)
+    assert status is not None and status.quota_tokens == 13_500
+
+
+async def test_approval_leaves_an_unlimited_allowance_unlimited(sf):
+    """There is no number to add to, and approving must not invent a cap."""
+    user_id = await _user(sf, quota_tokens=None)
+    request = await quota_mod.create_request(user_id, 5_000, "just checking")
+
+    decided = await quota_mod.decide_request(request["id"], approve=True, decided_by=str(uuid4()))
+
+    assert decided is not None and decided["status"] == "approved"
+    assert decided["granted_tokens"] == 5_000, "the decision is still recorded"
+    status = await quota_mod.status_for_user(user_id)
+    assert status is not None and status.quota_tokens is None
 
 
 async def test_rejection_leaves_the_allowance_untouched(sf):
@@ -198,3 +258,43 @@ async def test_rejection_leaves_the_allowance_untouched(sf):
 
     status = await quota_mod.status_for_user(user_id)
     assert status is not None and status.quota_tokens == 1000
+
+
+async def test_deleting_an_account_keeps_its_request_history(sf):
+    """The ask outlives the account: it is the record an operator is asked about."""
+    user_id = await _user(sf, quota_tokens=1000)
+    request = await quota_mod.create_request(user_id, 90_000, "for the quarter")
+
+    await SQLiteUserRepository(sf).delete_user(user_id)
+
+    async with sf() as session:
+        row = await session.get(QuotaRequestRow, request["id"])
+    assert row is not None, "deleting the account must not delete its requests"
+    assert row.status == "cancelled", "an unactionable ask is closed, not left in the inbox"
+    assert row.user_email == f"{user_id[:8]}@example.com", "the address is snapshotted before the account goes"
+
+    history = await quota_mod.list_requests(user_id=user_id)
+    assert len(history) == 1
+    assert history[0]["status"] == "cancelled"
+    assert history[0]["user_email"] == f"{user_id[:8]}@example.com", "the history still names the applicant"
+    assert history[0]["user_deleted"] is True
+
+    assert await quota_mod.list_requests(status="pending") == [], "nothing unactionable stays in the inbox"
+
+
+async def test_a_decided_request_survives_both_accounts(sf):
+    user_id = await _user(sf)
+    admin_id = await _user(sf)
+    request = await quota_mod.create_request(user_id, 20_000, "trial")
+    await quota_mod.decide_request(request["id"], approve=True, decided_by=admin_id, granted_tokens=15_000)
+
+    await SQLiteUserRepository(sf).delete_user(user_id)
+    await SQLiteUserRepository(sf).delete_user(admin_id)
+
+    history = await quota_mod.list_requests(status="approved")
+
+    assert [item["id"] for item in history] == [request["id"]]
+    assert history[0]["granted_tokens"] == 15_000
+    assert history[0]["user_email"] == f"{user_id[:8]}@example.com", "the applicant stays identifiable"
+    assert history[0]["decided_by_email"] == f"{admin_id[:8]}@example.com", "the decider stays identifiable"
+    assert history[0]["user_deleted"] is True

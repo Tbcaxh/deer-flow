@@ -12,6 +12,7 @@ import { fetch as fetcher } from "@/core/api/fetcher";
 import {
   formatSkillSecurityFindings,
   SkillRequestError,
+  deleteSkill,
   enableSkill,
   loadSkills,
   uploadSkillArchive,
@@ -55,6 +56,28 @@ describe("skills api", () => {
       message: "HTTP 500: Error",
     });
   });
+
+  test("deletes a custom skill by its encoded name", async () => {
+    mockedFetch.mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    await expect(deleteSkill("zh en translator")).resolves.toBeUndefined();
+    expect(mockedFetch).toHaveBeenCalledWith(
+      "/backend/api/skills/custom/zh%20en%20translator",
+      { method: "DELETE" },
+    );
+  });
+
+  test("surfaces a delete failure with its HTTP status", async () => {
+    mockedFetch.mockResolvedValueOnce(
+      jsonResponse(404, { detail: "Custom skill 'gone' not found." }),
+    );
+
+    await expect(deleteSkill("gone")).rejects.toMatchObject({
+      name: "SkillRequestError",
+      status: 404,
+    });
+  });
+
   test("uploads a local .skill archive as multipart form data", async () => {
     mockedFetch.mockResolvedValueOnce(
       jsonResponse(200, {

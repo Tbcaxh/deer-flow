@@ -109,13 +109,11 @@ tests/
 src/
 ├── app/                    # Next.js App Router pages
 │   ├── api/                # API routes
-│   ├── showcase/           # Allowlisted public read-only demos
-│   ├── workspace/          # Main workspace pages
-│   └── mock/               # Mock/demo pages
+│   ├── mock/               # Mock/demo pages
+│   └── workspace/          # Main workspace pages
 ├── components/             # React components
 │   ├── ui/                 # Reusable UI components
 │   ├── workspace/          # Workspace-specific components
-│   ├── landing/            # Landing page components
 │   └── ai-elements/        # AI-related UI elements
 ├── core/                   # Core business logic
 │   ├── api/                # API client & data fetching

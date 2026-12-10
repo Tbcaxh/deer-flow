@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
@@ -120,9 +119,7 @@ export function SharePage({ token }: { token: string }) {
     <main className="mx-auto min-h-screen max-w-5xl space-y-6 px-4 py-8">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-5">
         <div>
-          <Link href="/" className="font-serif text-2xl">
-            DeerFlow
-          </Link>
+          <span className="font-serif text-2xl">{t.pages.appName}</span>
           <p className="text-muted-foreground mt-1 text-sm">
             {labels.readOnly}
           </p>

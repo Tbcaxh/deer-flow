@@ -1230,7 +1230,11 @@ PUT /api/skills/{skill_name}
 Content-Type: application/json
 ```
 
-Requires an authenticated admin session.
+Requires an authenticated session. Any signed-in user may toggle a skill they own:
+custom, legacy and integration skills persist to that user's own
+`users/<id>/skills/_skill_states.json`. A **public** skill persists to the shared
+`extensions_config.json`, which every tenant's prompt is built from, so toggling
+one still requires an administrator and returns `403` otherwise.
 
 **Request Body:**
 ```json
@@ -1253,8 +1257,10 @@ Requires an authenticated admin session.
 
 #### Install Skill
 
-Install a `.skill` archive that already exists in a thread's user-data directory.
-Requires an authenticated administrator.
+Install a `.skill` archive that already exists in the caller's thread user-data
+directory. Requires authentication; any signed-in user may install, because the
+archive is read from that user's own thread storage and the skill is written to
+that same user's custom skills.
 
 ```http
 POST /api/skills/install
@@ -1285,8 +1291,8 @@ missing or is not a file. A skill name that already exists returns `409`.
 
 #### Upload and Install Skill
 
-Upload a local `.skill` archive and install it for the current user. Requires an
-authenticated administrator.
+Upload a local `.skill` archive and install it for the current user. Requires
+authentication; the archive is written only to the caller's own custom skills.
 
 ```http
 POST /api/skills/install/upload
@@ -1362,8 +1368,11 @@ frontmatter with a nonempty `description` and a `name` that matches
 
 #### Delete Custom Skill
 
-Delete a custom skill and record the deletion in its history. Requires an
-authenticated administrator.
+Delete one of the caller's own custom skills and record the deletion in its
+history. Requires an authenticated session: the storage is resolved from the
+session identity, so a request can only reach that user's
+`users/<id>/skills/custom/` tree. Public, legacy-shared and managed integration
+skills are rejected with `400`, and an unknown name returns `404`.
 
 ```http
 DELETE /api/skills/custom/{skill_name}

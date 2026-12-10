@@ -96,7 +96,6 @@ export function ArtifactFileDetail({
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const { user } = useAuth();
-  const isAdmin = user?.system_role === "admin";
   const {
     artifacts,
     setOpen,
@@ -453,7 +452,11 @@ export function ArtifactFileDetail({
       }
     } catch (error) {
       console.error("Failed to install skill:", error);
-      if (error instanceof SkillRequestError && error.isAdminRequired) {
+      if (error instanceof SkillRequestError && error.status === 409) {
+        toast.error(t.settings.skills.installAlreadyExists, {
+          description: t.settings.skills.installAlreadyExistsHint,
+        });
+      } else if (error instanceof SkillRequestError && error.isAdminRequired) {
         toast.error(t.settings.skills.installAdminRequired);
       } else {
         toast.error("Failed to install skill");
@@ -605,23 +608,20 @@ export function ArtifactFileDetail({
                 }}
               />
             )}
-            {!isEditing &&
-              !isWriteFile &&
-              filepath.endsWith(".skill") &&
-              isAdmin && (
-                <Tooltip content={t.toolCalls.skillInstallTooltip}>
-                  <ArtifactAction
-                    icon={isInstalling ? LoaderIcon : PackageIcon}
-                    label={t.common.install}
-                    tooltip={t.common.install}
-                    disabled={
-                      isInstalling ||
-                      env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true"
-                    }
-                    onClick={handleInstallSkill}
-                  />
-                </Tooltip>
-              )}
+            {!isEditing && !isWriteFile && filepath.endsWith(".skill") && (
+              <Tooltip content={t.toolCalls.skillInstallTooltip}>
+                <ArtifactAction
+                  icon={isInstalling ? LoaderIcon : PackageIcon}
+                  label={t.common.install}
+                  tooltip={t.common.install}
+                  disabled={
+                    isInstalling ||
+                    env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true"
+                  }
+                  onClick={handleInstallSkill}
+                />
+              </Tooltip>
+            )}
             {!isEditing && !isWriteFile && (
               <ArtifactAction
                 icon={SquareArrowOutUpRightIcon}

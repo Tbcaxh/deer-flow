@@ -34,6 +34,7 @@ from deerflow.persistence.mcp_oauth_tokens.model import McpOAuthTokenRow
 from deerflow.persistence.mcp_tasks.model import McpTaskRow
 from deerflow.persistence.models.run_event import RunEventRow, RunEventThreadSeqRow
 from deerflow.persistence.notification_deliveries.model import NotificationDeliveryRow
+from deerflow.persistence.open_platform.model import OpenPlatformCredentialRow
 from deerflow.persistence.personal_access_tokens.model import PersonalAccessTokenRow
 from deerflow.persistence.projects.model import ProjectDocumentRow, ProjectRow
 from deerflow.persistence.quota.model import QuotaRequestRow
@@ -77,6 +78,7 @@ __all__ = [
     "McpTaskRow",
     "ManagedSubagentRow",
     "NotificationDeliveryRow",
+    "OpenPlatformCredentialRow",
     "PersonalAccessTokenRow",
     "ProjectDocumentRow",
     "ProjectRow",

@@ -129,7 +129,9 @@ export function parseArtifactViewerQuery(
  * anything an effect writes.
  */
 export function artifactViewerTitle(filepath: string | undefined) {
-  return filepath ? `${getFileName(filepath)} - DeerFlow` : "DeerFlow";
+  return filepath
+    ? `${getFileName(filepath)} - 是为智能体平台`
+    : "是为智能体平台";
 }
 
 /**

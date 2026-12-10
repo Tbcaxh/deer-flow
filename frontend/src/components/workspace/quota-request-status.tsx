@@ -9,6 +9,7 @@ const TONE: Record<string, string> = {
   approved: "border-emerald-500/40 text-emerald-600",
   rejected: "border-red-500/40 text-red-600",
   superseded: "text-muted-foreground",
+  cancelled: "text-muted-foreground",
 };
 
 /**
@@ -25,6 +26,7 @@ export function QuotaRequestStatus({ status }: { status: string }) {
     approved: t.quota.statusApproved,
     rejected: t.quota.statusRejected,
     superseded: t.quota.statusSuperseded,
+    cancelled: t.quota.statusCancelled,
   };
 
   return (

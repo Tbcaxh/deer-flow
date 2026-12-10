@@ -55,8 +55,12 @@ const jetbrainsMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "DeerFlow",
-  description: "A LangChain-based framework for building super agents.",
+  title: "是为智能体平台",
+  description: "是为智能体平台：面向团队的多智能体工作台与运行时。",
+  icons: {
+    icon: [{ url: "/favicon.ico", sizes: "any" }],
+    shortcut: ["/favicon.ico"],
+  },
 };
 
 export default function RootLayout({

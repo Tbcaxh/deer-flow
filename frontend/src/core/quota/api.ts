@@ -39,6 +39,7 @@ export const quotaRequestStatusSchema = z.enum([
   "approved",
   "rejected",
   "superseded",
+  "cancelled",
 ]);
 export type QuotaRequestStatus = z.infer<typeof quotaRequestStatusSchema>;
 
@@ -47,6 +48,9 @@ export const quotaRequestSchema = z.object({
   user_id: z.string(),
   // Null once the account is deleted; the row keeps its `user_id`.
   user_email: z.string().nullable().optional(),
+  // True when the account no longer exists: the console labels the snapshot
+  // address instead of pretending the account is still there.
+  user_deleted: z.boolean().default(false),
   requested_tokens: z.number(),
   reason: z.string().nullable(),
   // Kept as a plain string: the console must still render a status a newer

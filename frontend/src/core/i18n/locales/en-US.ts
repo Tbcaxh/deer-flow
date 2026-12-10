@@ -161,7 +161,7 @@ export const enUS: Translations = {
       noPageHint:
         "This extension has no standalone page. Check the guide for how to use it in conversations or tasks.",
       guideHint:
-        "Read the guide to explore what this extension adds to DeerFlow and how to use it.",
+        "Read the guide to explore what this extension adds to Shiwei Agent Platform and how to use it.",
       technicalDetails: "Technical details",
       category: "Category",
       package: "Package",
@@ -312,7 +312,8 @@ export const enUS: Translations = {
       notice:
         "Discover integrations for your team. Connect accounts and configure access when you need them.",
       configured: "Configured",
-      nativeHint: "Supported by DeerFlow · requires deployment configuration",
+      nativeHint:
+        "Supported by Shiwei Agent Platform · requires deployment configuration",
       guideHint: "Setup reference · not connected",
       unknownStatus: "Status unavailable",
       notConnected: "Not connected",
@@ -320,7 +321,8 @@ export const enUS: Translations = {
     integrationSkills: "From plugins",
     sharedSkills: "Shared skills",
     title: "Capability Center",
-    description: "Add tools and skills that help DeerFlow work your way.",
+    description:
+      "Add tools and skills that help Shiwei Agent Platform work your way.",
     plugins: "Plugins",
     skills: "Skills",
     searchPlugins: "Search plugins by name or purpose",
@@ -459,11 +461,11 @@ export const enUS: Translations = {
   welcome: {
     greeting: "Hello, again!",
     description:
-      "Welcome to 🦌 DeerFlow, an open source super agent. With built-in and custom skills, DeerFlow helps you search on the web, analyze data, and generate artifacts like slides, web pages and do almost anything.",
+      "Welcome to Shiwei Agent Platform. With built-in and custom skills, Shiwei Agent Platform helps you search the web, analyze data, and generate artifacts like slides, web pages and do almost anything.",
 
     createYourOwnSkill: "Create Your Own Skill",
     createYourOwnSkillDescription:
-      "Create your own skill to release the power of DeerFlow. With customized skills,\nDeerFlow can help you search on the web, analyze data, and generate\n artifacts like slides, web pages and do almost anything.",
+      "Create your own skill to release the power of Shiwei Agent Platform. With customized skills,\nShiwei Agent Platform can help you search on the web, analyze data, and generate\n artifacts like slides, web pages and do almost anything.",
   },
 
   // Clipboard
@@ -637,7 +639,7 @@ export const enUS: Translations = {
     mentionClose: "Close references",
 
     placeholder: "How can I assist you today?",
-    disclaimer: "DeerFlow is AI and can make mistakes",
+    disclaimer: "Shiwei Agent Platform is AI and can make mistakes",
     createSkillPrompt:
       "We're going to build a new skill step by step with `skill-creator`. To start, what do you want this skill to do?",
     addAttachments: "Add attachments",
@@ -1096,12 +1098,13 @@ export const enUS: Translations = {
     cancelling: "Cancelling…",
     cancelFailed: "Failed to cancel task",
     cancellationRetrying: (attempt) =>
-      `Cancellation attempt ${attempt} failed; DeerFlow will keep retrying.`,
+      `Cancellation attempt ${attempt} failed; Shiwei Agent Platform will keep retrying.`,
     notificationRetrying: (attempt) =>
-      `Chat notification attempt ${attempt} failed; DeerFlow will retry with backoff.`,
+      `Chat notification attempt ${attempt} failed; Shiwei Agent Platform will retry with backoff.`,
     notificationStopped:
       "Chat notification delivery stopped after repeated or permanent failures.",
-    trackingDegraded: "Status checks are delayed; DeerFlow is still retrying.",
+    trackingDegraded:
+      "Status checks are delayed; Shiwei Agent Platform is still retrying.",
     viewDetails: "View details",
     hideDetails: "Hide details",
     detailsFailed: "Couldn't load task details",
@@ -1222,8 +1225,9 @@ export const enUS: Translations = {
     },
     page: {
       description:
-        "Tasks DeerFlow runs for you on a schedule. You can also just ask in any chat.",
-      descriptionNoChat: "Tasks DeerFlow runs for you on a schedule.",
+        "Tasks Shiwei Agent Platform runs for you on a schedule. You can also just ask in any chat.",
+      descriptionNoChat:
+        "Tasks Shiwei Agent Platform runs for you on a schedule.",
       newTask: "New task",
       tabs: {
         all: "All",
@@ -1236,7 +1240,8 @@ export const enUS: Translations = {
       emptyTitle: "No scheduled tasks yet",
       emptyBody:
         "Ask in any chat, for example “Every weekday at 9:00, summarize my GitHub notifications”, or create one here.",
-      emptyBodyNoChat: "Create a task and DeerFlow will run it on schedule.",
+      emptyBodyNoChat:
+        "Create a task and Shiwei Agent Platform will run it on schedule.",
       threadFilter: "Showing tasks from this chat",
       showAll: "Show all",
       schedulerOffTitle: "Automatic runs are off on this server",
@@ -1311,7 +1316,7 @@ export const enUS: Translations = {
       trialsDontCount: "Trial runs don't count.",
       autoPauseRule: "Pauses after 3 runs in a row miss the goal",
       goalTooltip:
-        "After each run DeerFlow checks the result against this goal. If it isn't met, the agent keeps working in that run. Meeting it doesn't end the schedule.",
+        "After each run Shiwei Agent Platform checks the result against this goal. If it isn't met, the agent keeps working in that run. Meeting it doesn't end the schedule.",
     },
     notice: {
       pausedByAgentTitle: "Paused by agent",
@@ -1525,7 +1530,7 @@ export const enUS: Translations = {
       },
     },
     runErrors: {
-      restarted: "Interrupted: DeerFlow restarted during this run",
+      restarted: "Interrupted: Shiwei Agent Platform restarted during this run",
       leaseLost: "Interrupted: the server running it stopped responding",
       queueTimeout: "Skipped: it waited too long for a free slot",
       pausedWhileQueued: "Cancelled because the task was paused",
@@ -1710,15 +1715,15 @@ export const enUS: Translations = {
     save: "Save agent",
     saving: "Saving agent...",
     saveRequested:
-      "Save requested. DeerFlow is generating and saving an initial version now.",
+      "Save requested. Shiwei Agent Platform is generating and saving an initial version now.",
     saveHint:
       "You can save this agent at any time from the top-right menu, even if this is only a first draft.",
     saveCommandMessage:
       "Please save this custom agent now based on everything we have discussed so far. Treat this as my explicit confirmation to save. If some details are still missing, make reasonable assumptions, generate a concise first SOUL.md in English, and call setup_agent immediately without asking me for more confirmation.",
     agentSaveFailed:
-      "DeerFlow could not save this agent. Review the tool error and try again.",
+      "Shiwei Agent Platform could not save this agent. Review the tool error and try again.",
     agentCreatedPendingRefresh:
-      "DeerFlow could not confirm the saved agent. Please try saving it again.",
+      "Shiwei Agent Platform could not confirm the saved agent. Please try saving it again.",
     more: "More actions",
     agentCreated: "Agent created!",
     startChatting: "Start chatting",
@@ -1776,13 +1781,6 @@ export const enUS: Translations = {
 
   // Workspace
   workspace: {
-    officialWebsite: "DeerFlow's official website",
-    githubTooltip: "DeerFlow on GitHub",
-    settingsAndMore: "Settings and more",
-    visitGithub: "DeerFlow on GitHub",
-    reportIssue: "Report an issue",
-    contactUs: "Contact us",
-    about: "About DeerFlow",
     logout: "Log out",
     gatewayUnavailable: "Gateway is temporarily unavailable.",
     gatewayUnavailableRetrying: "Retrying in the background…",
@@ -1943,10 +1941,10 @@ export const enUS: Translations = {
         "WeChat says this bot is already linked. Close this dialog and check its connection, or choose a different bot on your phone.",
       saved: "Token saved securely",
       savedDescription:
-        "DeerFlow has saved your token on the server and started the WeChat channel.",
+        "Shiwei Agent Platform has saved your token on the server and started the WeChat channel.",
       bindTitle: "One more step: link your account",
       bindDescription:
-        "Send this command to the bot in WeChat to link it to your DeerFlow account.",
+        "Send this command to the bot in WeChat to link it to your Shiwei Agent Platform account.",
       bindWaiting: "Waiting for your message in WeChat…",
       bindLoading: "Preparing your account connection…",
       bindFailed:
@@ -1963,7 +1961,7 @@ export const enUS: Translations = {
 
       login: "Scan QR code",
       manual: "Use token",
-      description: "Connect WeChat to your DeerFlow workspace.",
+      description: "Connect WeChat to your Shiwei Agent Platform workspace.",
       loading: "Generating QR code…",
       imageTitle: "WeChat login QR code",
       scan: "Scan this code with WeChat, then confirm on your phone.",
@@ -1987,7 +1985,7 @@ export const enUS: Translations = {
     },
     bindingCode: {
       description: (provider: string) =>
-        `Send this command to the ${provider} bot to link it to your DeerFlow account.`,
+        `Send this command to the ${provider} bot to link it to your Shiwei Agent Platform account.`,
       loading: "Generating a binding code…",
       copy: "Copy command",
       copied: "Copied",
@@ -2010,15 +2008,19 @@ export const enUS: Translations = {
     saveAndConnect: "Save and connect",
     saveChanges: "Save changes",
     descriptions: {
-      buzz: "Buzz channels and direct messages through your DeerFlow agent.",
+      buzz: "Buzz channels and direct messages in your Shiwei Agent Platform workspace.",
       qq: "QQ direct messages and group @mentions over WebSocket.",
-      telegram: "Telegram direct messages through your DeerFlow bot.",
+      telegram:
+        "Telegram direct messages through your Shiwei Agent Platform bot.",
       slack: "Slack workspace messages and mentions.",
-      discord: "Discord server messages through your DeerFlow bot.",
-      feishu: "Feishu and Lark messages through your DeerFlow app.",
-      dingtalk: "DingTalk Stream Push messages through your DeerFlow bot.",
-      wechat: "WeChat iLink messages through your DeerFlow bot.",
-      wecom: "WeCom messages through your DeerFlow AI bot.",
+      discord:
+        "Discord server messages through your Shiwei Agent Platform bot.",
+      feishu:
+        "Feishu and Lark messages through your Shiwei Agent Platform app.",
+      dingtalk:
+        "DingTalk Stream Push messages through your Shiwei Agent Platform bot.",
+      wechat: "WeChat iLink messages through your Shiwei Agent Platform bot.",
+      wecom: "WeCom messages through your Shiwei Agent Platform AI bot.",
     },
     scheduledUpdates: {
       supported:
@@ -2031,7 +2033,7 @@ export const enUS: Translations = {
 
   // Page titles (document title)
   pages: {
-    appName: "DeerFlow",
+    appName: "Shiwei Agent Platform",
     chats: "Chats",
     newChat: "New chat",
     untitled: "Untitled",
@@ -2070,7 +2072,8 @@ export const enUS: Translations = {
     writeFile: "Write file",
     clickToViewContent: "Click to view file content",
     writeTodos: "Update to-do list",
-    skillInstallTooltip: "Install skill and make it available to DeerFlow",
+    skillInstallTooltip:
+      "Install skill and make it available to Shiwei Agent Platform",
     browserNavigate: (url: string) => `Open ${url} in browser`,
     browserNavigateGeneric: "Open page in browser",
     browserClick: "Click element in browser",
@@ -2272,7 +2275,7 @@ export const enUS: Translations = {
     actions: "Actions",
     keyboardShortcuts: "Keyboard Shortcuts",
     keyboardShortcutsDescription:
-      "Navigate DeerFlow faster with keyboard shortcuts.",
+      "Navigate Shiwei Agent Platform faster with keyboard shortcuts.",
     openCommandPalette: "Open Command Palette",
     toggleSidebar: "Toggle Sidebar",
   },
@@ -2280,7 +2283,7 @@ export const enUS: Translations = {
   // Settings
   settings: {
     title: "Settings",
-    description: "Adjust how DeerFlow looks and behaves for you.",
+    description: "Adjust how Shiwei Agent Platform looks and behaves for you.",
     models: {
       connectionSettings: "Connection settings",
       importTitle: "Fetch and add models",
@@ -2369,40 +2372,20 @@ export const enUS: Translations = {
       invalidModel:
         "Invalid model configuration. Check the provider, model ID and advanced settings.",
     },
-    users: {
-      title: "User management",
-      description:
-        "Suspend or restore sign-in for accounts on this deployment. A disabled account is rejected by every authentication surface; its active sessions end immediately.",
-      adminOnly:
-        "Only administrators can manage users. This feature is unavailable in demos.",
-      loading: "Loading users…",
-      failed: "Failed to load users.",
-      reload: "Reload",
-      empty: "No users yet.",
-      email: "Email",
-      role: "Role",
-      status: "Status",
-      active: "Active",
-      disabled: "Disabled",
-      disable: "Disable",
-      enable: "Enable",
-      updateFailed: "Failed to update the account.",
-    },
     sections: {
       models: "Models",
-      users: "Users",
       account: "Account",
       appearance: "Appearance",
       channels: "Channels",
+      openPlatform: "Open platform",
       memory: "Memory",
       subagents: "Subagents",
       notification: "Notification",
-      about: "About",
     },
     memory: {
       title: "Memory",
       description:
-        "DeerFlow automatically learns from your conversations in the background. These memories help DeerFlow understand you better and deliver a more personalized experience.",
+        "Shiwei Agent Platform automatically learns from your conversations in the background. These memories help Shiwei Agent Platform understand you better and deliver a more personalized experience.",
       empty: "No memory data to display.",
       rawJson: "Raw JSON",
       exportButton: "Export memory",
@@ -2577,7 +2560,7 @@ export const enUS: Translations = {
     channels: {
       title: "Channels",
       description:
-        "Connect IM accounts that can send messages to DeerFlow from outside the browser.",
+        "Connect IM accounts that can send messages to Shiwei Agent Platform from outside the browser.",
       disabled:
         "Channel connections are not enabled on this server. Ask an administrator to enable channel_connections.",
     },
@@ -2631,7 +2614,7 @@ export const enUS: Translations = {
         changeAppButton: "Change Lark app",
         changeAppTitle: "Switch to a different Lark app",
         changeAppDescription:
-          "Point your DeerFlow account at a different Lark/Feishu app. This only affects your account; other users are not changed.",
+          "Point your Shiwei Agent Platform account at a different Lark/Feishu app. This only affects your account; other users are not changed.",
         changeAppIdLabel: "App ID",
         changeAppSecretLabel: "App Secret",
         changeAppAuthResetNote:
@@ -2645,12 +2628,12 @@ export const enUS: Translations = {
         connectionStarted: "Connection link opened",
         connectionReady: "Connection is ready. Opening authorization...",
         authStarted:
-          "Authorization page opened. DeerFlow will detect completion automatically.",
+          "Authorization page opened. Shiwei Agent Platform will detect completion automatically.",
         authorizationStillPending:
-          'Authorization is not complete yet. Finish it in the browser; DeerFlow keeps checking automatically. You can click "I completed authorization" if the page does not update.',
+          'Authorization is not complete yet. Finish it in the browser; Shiwei Agent Platform keeps checking automatically. You can click "I completed authorization" if the page does not update.',
         permissionTitle: "Authorization scope",
         permissionDescription:
-          "By default, DeerFlow only completes the base sign-in and does not request any business permissions. Select the domains you need here; connected users can re-authorize to add more (scopes accumulate).",
+          "By default, Shiwei Agent Platform only completes the base sign-in and does not request any business permissions. Select the domains you need here; connected users can re-authorize to add more (scopes accumulate).",
         authDomains: {
           calendar: {
             label: "Calendar",
@@ -2761,10 +2744,10 @@ export const enUS: Translations = {
           "The first connection needs one browser confirmation from Lark. Open the link below and finish the prompt, then return here to continue authorization.",
         openAuthLinkTitle: "Authorize Lark in your browser",
         openAuthLinkDescription:
-          "Open the link below to authorize. DeerFlow keeps checking automatically and will save the connection after approval.",
+          "Open the link below to authorize. Shiwei Agent Platform keeps checking automatically and will save the connection after approval.",
         waitingAuthTitle: "Waiting for Lark authorization",
         waitingAuthDescription:
-          "Finish authorization in the browser page that just opened. DeerFlow will update this panel automatically; the button below is only a fallback.",
+          "Finish authorization in the browser page that just opened. Shiwei Agent Platform will update this panel automatically; the button below is only a fallback.",
         openAuthLink: "Open link",
         copyAuthLink: "Copy link",
         completeAuth: "I completed authorization",
@@ -2790,7 +2773,7 @@ export const enUS: Translations = {
           "The current user's authorization was verified with Lark during this connection flow. Reconnect whenever you need to refresh it or add permissions.",
         authNextTitle: "Complete browser authorization next",
         authNextDescription:
-          "Click “Connect Lark”; DeerFlow checks the current status first and opens browser authorization only when disconnected or expired.",
+          "Click “Connect Lark”; Shiwei Agent Platform checks the current status first and opens browser authorization only when disconnected or expired.",
       },
     },
     skills: {
@@ -2866,7 +2849,7 @@ export const enUS: Translations = {
       createSkill: "Create skill",
       emptyTitle: "No agent skill yet",
       emptyDescription:
-        "Put your agent skill folders under the `/skills/custom` folder under the root folder of DeerFlow.",
+        "Put your agent skill folders under the `/skills/custom` folder under the root folder of Shiwei Agent Platform.",
       emptyButton: "Create Your First Skill",
       adminRequired: "Admin privileges are required to manage agent skills.",
       installAdminRequired:
@@ -2876,16 +2859,28 @@ export const enUS: Translations = {
       invalidArchive: "Choose a file with the .skill extension.",
       archiveTooLarge: "The skill archive must be 100 MiB or smaller.",
       installFailed: "Failed to install the skill archive.",
+      installAlreadyExists: "This skill already exists",
+      installAlreadyExistsHint:
+        "A skill with the same name is already in your skills. Open it from the list, or rename the skill and package it again.",
+      deleteSkill: "Delete",
+      deleteSkillTitle: "Delete this skill?",
+      deleteSuccess: "Deleted “{name}”.",
+      deleteSkillDescription:
+        "“{name}” will be removed from your skills and can no longer be enabled. The deleted content stays in the version history, so an administrator can restore it for you.",
+      deleteFailed: "Failed to delete the skill. Try again.",
+      deleteNotFound: "This skill no longer exists. Refresh the skill list.",
+      toggleAdminRequired:
+        "Built-in skills are enabled or disabled by an administrator. Ask your administrator.",
     },
     notification: {
       title: "Notification",
       description:
-        "DeerFlow only sends a completion notification when the window is not active. This is especially useful for long-running tasks so you can switch to other work and get notified when done.",
+        "Shiwei Agent Platform only sends a completion notification when the window is not active. This is especially useful for long-running tasks so you can switch to other work and get notified when done.",
       requestPermission: "Request notification permission",
       deniedHint:
         "Notification permission was denied. You can enable it in your browser's site settings to receive completion alerts.",
       testButton: "Send test notification",
-      testTitle: "DeerFlow",
+      testTitle: "Shiwei Agent Platform",
       testBody: "This is a test notification.",
       notSupported: "Your browser does not support notifications.",
       disableNotification: "Disable notification",
@@ -2932,7 +2927,7 @@ export const enUS: Translations = {
       changePasswordDescription: "Update your account password.",
       ssoPasswordDescription: "Password is managed by your SSO provider.",
       ssoPasswordMessage:
-        "This account signs in with {provider}, so DeerFlow cannot manage or change its password here. Use your SSO provider's account settings instead.",
+        "This account signs in with {provider}, so Shiwei Agent Platform cannot manage or change its password here. Use your SSO provider's account settings instead.",
       currentPassword: "Current password",
       newPassword: "New password",
       confirmNewPassword: "Confirm new password",
@@ -2958,21 +2953,20 @@ export const enUS: Translations = {
     passwordPlaceholder: "•••••••",
     rememberMe: "Keep me signed in",
     rememberMeDescription:
-      "Keep this browser session when possible. DeerFlow stores only your email, never your password.",
+      "Keep this browser session when possible. Shiwei Agent Platform stores only your email, never your password.",
     pleaseWait: "Please wait...",
     signIn: "Sign In",
     createAccount: "Create Account",
     createAdminAccount: "Create admin account",
     adminSetupRequiredTitle: "Administrator setup is required",
     adminSetupRequiredDescription:
-      "DeerFlow needs an administrator account before new regular accounts can be created.",
+      "Shiwei Agent Platform needs an administrator account before new regular accounts can be created.",
     orContinueWith: "Or continue with",
     ssoHint:
       "If your account uses single sign-on, sign in with the option below instead.",
     continueWith: (provider: string) => `Continue with ${provider}`,
     noAccountSignUp: "Don't have an account? Sign up",
     haveAccountSignIn: "Already have an account? Sign in",
-    backToHome: "← Back to home",
     networkError: "Network error. Please try again.",
     serviceUnavailableTitle: "Service temporarily unavailable",
     serviceUnavailableDescription:
@@ -2994,13 +2988,58 @@ export const enUS: Translations = {
         "Password must be at least 8 characters.",
     },
   },
+  openPlatform: {
+    title: "Open platform",
+    description:
+      "Your own tokens for external platforms. A credential belongs to this account only: the agent uses your token for that platform, and no other account can see or use it.",
+    add: "Add platform",
+    addTitle: "Add platform",
+    editTitle: "Edit platform",
+    platformName: "Platform name",
+    platformNamePlaceholder: "e.g. PMS task management",
+    platformKey: "Platform key",
+    platformKeyHint:
+      "Lowercase letters, digits, underscores or hyphens. The PMS tools look for the key pms.",
+    platformKeyRenameHint:
+      "You can rename it, but tools that look up the old key then stop finding this credential (the PMS tools read pms).",
+    baseUrl: "Endpoint",
+    baseUrlPlaceholder: "https://pms.example.com/api/open/v1",
+    baseUrlHint: "Leave blank to use the tool's built-in default.",
+    token: "Token",
+    tokenPlaceholder: "Paste the token issued by this platform",
+    tokenKeepHint: "Leave blank to keep the stored token.",
+    tokenSaved: "Stored token ends with",
+    showToken: "Show token",
+    hideToken: "Hide token",
+    revealFailed: "Could not read the token. Try again.",
+    defaultEndpoint: "Default endpoint",
+    loading: "Loading…",
+    save: "Save",
+    saving: "Saving…",
+    cancel: "Cancel",
+    edit: "Edit",
+    remove: "Delete",
+    removeConfirm:
+      "Delete this platform? The agent will no longer be able to call it with your token.",
+    required: "Platform name, key and token are required.",
+    empty: "No open platforms configured yet.",
+    emptyPms:
+      "To use the PMS tools, add an entry with the key pms and your own token.",
+    loadFailed: "Could not load the credentials. Try again.",
+    saveFailed: "Could not save. Check the values and try again.",
+    removeFailed: "Could not delete. Try again.",
+  },
   admin: {
     title: "Administration",
     description:
       "Manage accounts, token allowances and quota requests from one place.",
     adminOnly: "This page is available to administrators only.",
-    usersTab: "Users",
-    requestsTab: "Quota requests",
+    navUsers: "Users",
+    navRequests: "Quota requests",
+    backToPlatform: "Back to Agent Platform",
+    usersDescription: "Manage accounts, roles and token allowances.",
+    requestsDescription:
+      "Approve or reject the allowance requests users submit; a grant applies immediately.",
     email: "Email",
     role: "Role",
     quota: "Allowance",
@@ -3009,6 +3048,8 @@ export const enUS: Translations = {
     monthly: "Monthly",
     total: "Total",
     disabled: "Disabled",
+    disable: "Disable",
+    enable: "Enable",
     save: "Save",
     delete: "Delete",
     deleteConfirm: "Delete {email}? Their conversations are kept.",
@@ -3028,9 +3069,11 @@ export const enUS: Translations = {
     loadFailed: "Could not load the account list.",
     decidedBy: "Decided by",
     statusAll: "All",
+    deletedAccount: "(deleted)",
   },
   quota: {
     title: "Token allowance",
+    total: "Allowance",
     used: "Used this period",
     remaining: "Remaining",
     unlimited: "No limit",
@@ -3043,11 +3086,12 @@ export const enUS: Translations = {
     submitted: "Request submitted.",
     pending: "A request is waiting for approval.",
     history: "Your requests",
-    granted: "Granted",
+    granted: "Granted this time",
     decidedOn: "Decided on {date}",
     statusPending: "Pending",
     statusApproved: "Approved",
     statusRejected: "Rejected",
     statusSuperseded: "Superseded",
+    statusCancelled: "Closed",
   },
 };

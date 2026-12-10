@@ -12,7 +12,6 @@ import {
   getArtifactArchiveManifest,
   MAX_ARTIFACT_ARCHIVE_FILES,
 } from "@/core/artifacts/api";
-import { useAuth } from "@/core/auth/AuthProvider";
 import { useI18n } from "@/core/i18n/hooks";
 import { installSkill, SkillRequestError } from "@/core/skills/api";
 import { isStaticWebsiteOnly } from "@/core/static-mode";
@@ -36,8 +35,6 @@ export function ArtifactFileList({
   threadId: string;
 }) {
   const { t } = useI18n();
-  const { user } = useAuth();
-  const isAdmin = user?.system_role === "admin";
   const { select: selectArtifact, setOpen } = useArtifacts();
   const [downloadingArchive, setDownloadingArchive] = useState(false);
   const [installingFile, setInstallingFile] = useState<string | null>(null);
@@ -80,7 +77,11 @@ export function ArtifactFileList({
         }
       } catch (error) {
         console.error("Failed to install skill:", error);
-        if (error instanceof SkillRequestError && error.isAdminRequired) {
+        if (error instanceof SkillRequestError && error.status === 409) {
+          toast.error(t.settings.skills.installAlreadyExists, {
+            description: t.settings.skills.installAlreadyExistsHint,
+          });
+        } else if (error instanceof SkillRequestError && error.isAdminRequired) {
           toast.error(t.settings.skills.installAdminRequired);
         } else {
           toast.error("Failed to install skill");
@@ -174,7 +175,7 @@ export function ArtifactFileList({
               </span>
             </button>
             <div className="flex shrink-0 items-center">
-              {file.endsWith(".skill") && isAdmin && (
+              {file.endsWith(".skill") && (
                 <Button
                   variant="ghost"
                   disabled={installingFile === file}

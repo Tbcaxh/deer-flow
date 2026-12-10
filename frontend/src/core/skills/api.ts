@@ -169,6 +169,19 @@ export async function enableSkill(skillName: string, enabled: boolean) {
   return response.json();
 }
 
+export async function deleteSkill(skillName: string): Promise<void> {
+  // Only the caller's own custom tree is reachable: the backend builds the
+  // storage from the session identity, so passing a name is enough.
+  const response = await fetch(
+    `${getBackendBaseURL()}/api/skills/custom/${encodeURIComponent(skillName)}`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) {
+    const detail = await readErrorDetail(response);
+    throw new SkillRequestError(response.status, detail.message, detail);
+  }
+}
+
 export interface InstallSkillRequest {
   thread_id: string;
   path: string;

@@ -17,7 +17,13 @@ from app.gateway.authz import (
     _is_internal_caller,
     resolve_skill_authorization,
 )
-from app.gateway.deps import get_config, get_optional_user_from_request, require_admin_user
+from app.gateway.deps import (
+    get_config,
+    get_current_user_from_request,
+    get_optional_user_from_request,
+    is_admin_user,
+    require_admin_user,
+)
 from app.gateway.path_utils import resolve_thread_virtual_path
 from app.gateway.skill_export import ExportClientDisconnected, SkillExportManifestResponse, SkillExportResponse, export_http_error, run_export_work
 from deerflow.agents.lead_agent.prompt import (
@@ -476,10 +482,15 @@ async def list_skills(request: Request, config: AppConfig = Depends(get_config))
     "/skills/install",
     response_model=SkillInstallResponse,
     summary="Install Skill",
-    description="Install a skill from a .skill file (ZIP archive) located in the thread's user-data directory.",
+    description=("Install a skill from a .skill file (ZIP archive) located in the caller's thread user-data directory. The skill is written to the caller's own custom skills; archives are never installed into another user's set."),
 )
 async def install_skill(request: Request, body: SkillInstallRequest, config: AppConfig = Depends(get_config)) -> SkillInstallResponse:
-    await require_admin_user(request, detail=_ADMIN_REQUIRED_DETAIL)
+    # Installing is a per-user write, not a shared-state mutation: the archive is
+    # read from the caller's own thread storage and the target directory comes
+    # from the caller's identity, so opening this to every signed-in user cannot
+    # cross tenant boundaries. The static and model scans still gate the content
+    # before it reaches the caller's custom tree.
+    await get_current_user_from_request(request)
     try:
         skill_file_path = resolve_thread_virtual_path(body.thread_id, body.path)
     except FileNotFoundError as e:
@@ -513,7 +524,10 @@ async def upload_and_install_skill(
     request: Request,
     config: AppConfig = Depends(get_config),
 ) -> SkillInstallResponse:
-    await require_admin_user(request, detail=_ADMIN_REQUIRED_DETAIL)
+    # Same per-user write as /skills/install: every signed-in user installs into
+    # their own custom skills. Authenticate before reading the multipart body so
+    # anonymous callers are rejected without buffering an upload.
+    await get_current_user_from_request(request)
 
     form: FormData | None = None
     temporary_path: Path | None = None
@@ -773,9 +787,18 @@ async def update_custom_skill(skill_name: str, body: CustomSkillUpdateRequest, r
         raise HTTPException(status_code=500, detail=f"Failed to update custom skill: {str(e)}")
 
 
-@router.delete("/skills/custom/{skill_name}", summary="Delete Custom Skill")
+@router.delete(
+    "/skills/custom/{skill_name}",
+    summary="Delete Custom Skill",
+    description="Delete one of the caller's own custom skills. Public, legacy and managed integration skills are rejected: only the caller's own custom tree is writable.",
+)
 async def delete_custom_skill(skill_name: str, request: Request, config: AppConfig = Depends(get_config)) -> dict[str, bool]:
-    await require_admin_user(request, detail=_ADMIN_REQUIRED_DETAIL)
+    # Open to every authenticated user: the storage is built from
+    # ``get_effective_user_id()``, so the deletion can only reach the caller's
+    # own ``users/<id>/skills/custom/`` tree. ``ensure_custom_skill_is_editable``
+    # rejects public, legacy-shared and integration skills before any removal,
+    # which keeps this from becoming a way to delete shared content.
+    await get_current_user_from_request(request)
     try:
         skill_name = skill_name.replace("\r\n", "").replace("\n", "")
         # Reject a malformed name (400 below) before the drained tail: failing
@@ -1045,15 +1068,20 @@ def _write_extensions_skill_state(
     "/skills/{skill_name}",
     response_model=SkillResponse,
     summary="Update Skill",
-    description=("Update a skill's enabled status (admin only). Public skills persist to the shared extensions_config.json; custom/legacy skills persist to per-user storage when available, otherwise to the shared configuration."),
+    description=(
+        "Update a skill's enabled status. Toggling a custom, legacy or integration skill writes per-user state and is open to every "
+        "authenticated user; toggling a public skill rewrites the shared extensions_config.json that every user's prompt is built from "
+        "and requires an administrator."
+    ),
 )
 async def update_skill(skill_name: str, body: SkillUpdateRequest, request: Request, config: AppConfig = Depends(get_config)) -> SkillResponse:
-    # Keep skill toggles admin-only, including user-scoped custom/legacy skills.
-    # Public state uses shared extensions_config.json; custom/legacy state uses
-    # per-user storage when available, falling back to shared config otherwise.
-    # Public toggles clear all users' caches; custom/legacy refresh only the caller,
-    # even in the shared-config fallback (other users' cached state may be stale).
-    await require_admin_user(request, detail=_ADMIN_REQUIRED_DETAIL)
+    # Per-user state (custom / legacy / integration) belongs to the caller: the
+    # storage is built from ``get_effective_user_id()``, so a toggle can only
+    # reach the caller's own ``_skill_states.json``. PUBLIC state lives in the
+    # shared extensions_config.json and changes every tenant's injected skill
+    # set, so it stays admin-only -- as does the non-user-scoped storage
+    # fallback below, which writes that same shared file for a non-public skill.
+    await get_current_user_from_request(request)
     try:
         skill_name = skill_name.replace("\r\n", "").replace("\n", "")
 
@@ -1069,6 +1097,15 @@ async def update_skill(skill_name: str, body: SkillUpdateRequest, request: Reque
         if skill is None:
             raise HTTPException(status_code=404, detail=f"Skill '{skill_name}' not found")
 
+        from deerflow.skills.storage.user_scoped_skill_storage import UserScopedSkillStorage
+
+        # Mirrors the persist branch below: only the per-user branch is
+        # caller-owned, so only that branch skips the admin gate. A custom skill
+        # that shadows a same-named public one resolves to CUSTOM here, which is
+        # correct -- the toggle then controls the caller's own copy.
+        if (skill.category == SkillCategory.PUBLIC or not isinstance(storage, UserScopedSkillStorage)) and not await is_admin_user(request):
+            raise HTTPException(status_code=403, detail=_ADMIN_REQUIRED_DETAIL)
+
         async def _persist_state() -> None:
             # PUBLIC skills → global extensions_config.json (shared state).
             # CUSTOM / LEGACY skills → per-user _skill_states.json (isolated state)
@@ -1083,8 +1120,6 @@ async def update_skill(skill_name: str, body: SkillUpdateRequest, request: Reque
                 )
             else:
                 # CUSTOM / LEGACY: write per-user state
-                from deerflow.skills.storage.user_scoped_skill_storage import UserScopedSkillStorage
-
                 if isinstance(storage, UserScopedSkillStorage):
                     await asyncio.to_thread(storage.set_skill_enabled_state, skill_name, body.enabled)
                 else:

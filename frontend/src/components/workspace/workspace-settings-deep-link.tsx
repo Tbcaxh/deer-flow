@@ -13,14 +13,13 @@ import {
 // section cannot silently stay unreachable from `?settings=` deep links.
 const SETTINGS_SECTIONS: Record<SettingsSection, true> = {
   models: true,
-  users: true,
   account: true,
   appearance: true,
   channels: true,
+  openPlatform: true,
   memory: true,
   subagents: true,
   notification: true,
-  about: true,
 };
 
 function asSettingsSection(value: string | null): SettingsSection | null {

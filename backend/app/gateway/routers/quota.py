@@ -142,8 +142,8 @@ async def list_quota_requests(
 async def decide_quota_request(request: Request, request_id: str, body: QuotaDecision) -> dict:
     """Approve or reject one request (admin-only).
 
-    Approval writes the account's absolute allowance, so the decision and the
-    new number land in one transaction.
+    Approval adds the granted amount to the account's allowance, so the
+    decision and the new total land in one transaction.
     """
     await require_admin_user(request, detail="quota decisions require an admin credential")
     admin = await _caller(request)

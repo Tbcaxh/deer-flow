@@ -74,3 +74,7 @@ config.yaml.bak
 
 # WorkBuddy agent local data (session memory, local hooks)
 .workbuddy/
+
+# Gateway runtime caches for the extension config (rewritten while the server runs)
+backend/.extensions_config.json.lock
+backend/.extensions_config.json.skills-cache-reset.json

@@ -13,17 +13,17 @@ construct this after ``init_engine_from_config()`` has run.
 from __future__ import annotations
 
 import hashlib
-from datetime import UTC
+from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.gateway.auth.models import User
 from app.gateway.auth.repositories.base import LastActiveAdminError, LastAdminRemainsError, UserNotFoundError, UserRepository
+from deerflow.persistence.quota.model import REQUEST_CANCELLED, REQUEST_PENDING, QuotaRequestRow
 from deerflow.persistence.user.model import OAUTH_IDENTITY_INDEX_NAME, UserRow
-from deerflow.persistence.quota.model import QuotaRequestRow
 
 # ``email`` is ``mapped_column(unique=True, index=True)``, which SQLAlchemy
 # (and 0001_baseline) realise as a single UNIQUE INDEX -- not a named UNIQUE
@@ -385,13 +385,20 @@ class SQLiteUserRepository(UserRepository):
             return self._row_to_user(row)
 
     async def delete_user(self, user_id: str) -> None:
-        """Delete an account row and its quota requests.
+        """Delete an account row, keeping the quota history it produced.
 
         Only the account is removed. Threads, runs and files stay behind on
         purpose: they are the audit record of what the account did, and a
         cascade here would silently destroy conversations an operator may
-        still need. The last remaining active admin cannot be deleted, matching
-        the demote/disable lockout guard.
+        still need. Quota requests stay for the same reason — the ask and the
+        allowance granted because of it are what an operator is asked about
+        after the fact — so their applicant address is snapshotted onto the row
+        before the account goes.
+
+        An open request is closed instead of left behind: nobody can decide it
+        once the account is gone, and an unactionable row would sit in the
+        admin inbox forever. The last remaining active admin cannot be deleted,
+        matching the demote/disable lockout guard.
         """
         async with self._sf() as session:
             await self._serialize_account_role_mutation(session)
@@ -402,7 +409,12 @@ class SQLiteUserRepository(UserRepository):
                 active_admins = await session.scalar(select(func.count()).select_from(UserRow).where(UserRow.system_role == "admin", UserRow.disabled.is_(False)))
                 if active_admins is None or active_admins <= 1:
                     raise LastActiveAdminError("cannot delete the last remaining active admin")
-            await session.execute(delete(QuotaRequestRow).where(QuotaRequestRow.user_id == user_id))
+            closed_at = datetime.now(UTC)
+            open_requests = (await session.execute(select(QuotaRequestRow).where(QuotaRequestRow.user_id == user_id, QuotaRequestRow.status == REQUEST_PENDING))).scalars()
+            for request_row in open_requests:
+                request_row.status = REQUEST_CANCELLED
+                request_row.decided_at = closed_at
+                request_row.user_email = request_row.user_email or row.email
             await session.delete(row)
             await session.commit()
 

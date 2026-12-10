@@ -1,150 +1,103 @@
 "use client";
 
-import {
-  BugIcon,
-  ChevronsUpDown,
-  GlobeIcon,
-  InfoIcon,
-  MailIcon,
-  Settings2Icon,
-  SettingsIcon,
-} from "lucide-react";
+import { SettingsIcon, ShieldCheckIcon } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
+import { useAuth } from "@/core/auth/AuthProvider";
 import { useI18n } from "@/core/i18n/hooks";
 
-import { GithubIcon } from "./github-icon";
 import { useSettingsDialog } from "./settings";
 import { useWorkspaceSidebarExpanded } from "./workspace-sidebar-frame";
 
 function NavMenuButtonContent({
   isSidebarOpen,
-  t,
+  label,
+  icon: Icon,
 }: {
   isSidebarOpen: boolean;
-  t: ReturnType<typeof useI18n>["t"];
+  label: string;
+  icon: typeof SettingsIcon;
 }) {
   return isSidebarOpen ? (
     <div className="text-muted-foreground flex w-full items-center gap-2 text-left text-sm">
-      <SettingsIcon className="size-4" />
-      <span>{t.workspace.settingsAndMore}</span>
-      <ChevronsUpDown className="text-muted-foreground ml-auto size-4" />
+      <Icon className="size-4" />
+      <span>{label}</span>
     </div>
   ) : (
     <div className="flex size-full items-center justify-center">
-      <SettingsIcon className="text-muted-foreground size-4" />
+      <Icon className="text-muted-foreground size-4" />
     </div>
   );
 }
 
+/**
+ * The sidebar's bottom entries. Settings opens the dialog directly: the menu
+ * that used to hang off it held vendor links (official site, GitHub, issue
+ * tracker, support mail) and an About page, none of which belong to this
+ * deployment.
+ *
+ * Administrators get the console above it. That entry navigates to `/admin`
+ * rather than opening a panel, because the console is a separate surface with
+ * its own rail — it used to be a settings section, which put account work in
+ * the same dialog as personal preferences.
+ */
 export function WorkspaceNavMenu() {
   const { openSettings } = useSettingsDialog();
+  const { user } = useAuth();
   const [mounted, setMounted] = useState(false);
   const isSidebarOpen = useWorkspaceSidebarExpanded();
   const { t } = useI18n();
+  const isAdmin = user?.system_role === "admin";
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
+  const settingsContent = (
+    <NavMenuButtonContent
+      isSidebarOpen={isSidebarOpen}
+      label={t.common.settings}
+      icon={SettingsIcon}
+    />
+  );
+
   return (
-    <>
-      <SidebarMenu className="w-full">
+    <SidebarMenu className="w-full">
+      {isAdmin && (
         <SidebarMenuItem>
-          {mounted ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <SidebarMenuButton
-                  size="lg"
-                  className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
-                >
-                  <NavMenuButtonContent isSidebarOpen={isSidebarOpen} t={t} />
-                </SidebarMenuButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                className="w-(--radix-dropdown-menu-trigger-width) min-w-56 rounded-lg"
-                align="end"
-                sideOffset={4}
-              >
-                <DropdownMenuGroup>
-                  <DropdownMenuItem
-                    onClick={() => {
-                      openSettings("appearance");
-                    }}
-                  >
-                    <Settings2Icon />
-                    {t.common.settings}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <a
-                    href="https://deerflow.tech/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <DropdownMenuItem>
-                      <GlobeIcon />
-                      {t.workspace.officialWebsite}
-                    </DropdownMenuItem>
-                  </a>
-                  <a
-                    href="https://github.com/bytedance/deer-flow"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <DropdownMenuItem>
-                      <GithubIcon />
-                      {t.workspace.visitGithub}
-                    </DropdownMenuItem>
-                  </a>
-                  <DropdownMenuSeparator />
-                  <a
-                    href="https://github.com/bytedance/deer-flow/issues"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <DropdownMenuItem>
-                      <BugIcon />
-                      {t.workspace.reportIssue}
-                    </DropdownMenuItem>
-                  </a>
-                  <a href="mailto:support@deerflow.tech">
-                    <DropdownMenuItem>
-                      <MailIcon />
-                      {t.workspace.contactUs}
-                    </DropdownMenuItem>
-                  </a>
-                </DropdownMenuGroup>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onClick={() => {
-                    openSettings("about");
-                  }}
-                >
-                  <InfoIcon />
-                  {t.workspace.about}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : (
-            <SidebarMenuButton size="lg" className="pointer-events-none">
-              <NavMenuButtonContent isSidebarOpen={isSidebarOpen} t={t} />
-            </SidebarMenuButton>
-          )}
+          <SidebarMenuButton size="lg" asChild>
+            <Link href="/admin" aria-label={t.admin.title}>
+              <NavMenuButtonContent
+                isSidebarOpen={isSidebarOpen}
+                label={t.admin.title}
+                icon={ShieldCheckIcon}
+              />
+            </Link>
+          </SidebarMenuButton>
         </SidebarMenuItem>
-      </SidebarMenu>
-    </>
+      )}
+      <SidebarMenuItem>
+        {mounted ? (
+          <SidebarMenuButton
+            size="lg"
+            onClick={() => {
+              openSettings("appearance");
+            }}
+          >
+            {settingsContent}
+          </SidebarMenuButton>
+        ) : (
+          <SidebarMenuButton size="lg" className="pointer-events-none">
+            {settingsContent}
+          </SidebarMenuButton>
+        )}
+      </SidebarMenuItem>
+    </SidebarMenu>
   );
 }

@@ -7,7 +7,6 @@ import {
   MessagesSquare,
   BlocksIcon,
   ChartColumn,
-  UsersIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -139,19 +138,6 @@ export function WorkspaceNavChatList() {
               <Link className="text-muted-foreground" href="/workspace/usage">
                 <ChartColumn />
                 <span>{t.usage.title}</span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        )}
-        {user?.system_role === "admin" && !isStaticWebsiteOnly() && (
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              isActive={pathname.startsWith("/workspace/admin")}
-              asChild
-            >
-              <Link className="text-muted-foreground" href="/workspace/admin">
-                <UsersIcon />
-                <span>{t.admin.title}</span>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>

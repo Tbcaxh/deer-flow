@@ -158,6 +158,56 @@ def test_install_skill_archive_runs_security_scan(monkeypatch, tmp_path):
     assert refresh_calls == [("refresh", "default")]
 
 
+def test_member_installs_into_own_tree_and_duplicate_reports_conflict(monkeypatch, tmp_path):
+    """Install is per-user: a normal member lands in their own custom tree, and
+    re-installing the same skill name is a 409 the UI can explain, not a 500.
+
+    Guards the boundary that made install admin-only unnecessary: the target
+    directory follows the caller's identity, so opening the route cannot write
+    into another user's skills.
+    """
+    skills_root = tmp_path / "skills"
+    (skills_root / "custom").mkdir(parents=True)
+    archive = _make_skill_archive(tmp_path, "member-skill")
+
+    async def _scan(content, *, executable, location, app_config=None, static_findings=None):
+        from deerflow.skills.security_scanner import ScanResult
+
+        return ScanResult(decision="allow", reason="ok")
+
+    async def _refresh(user_id: str):
+        return None
+
+    from deerflow.config.paths import Paths
+
+    paths = Paths(base_dir=tmp_path)
+    monkeypatch.setattr("deerflow.config.paths.get_paths", lambda: paths)
+    monkeypatch.setattr("deerflow.config.paths._paths", None)
+
+    member = _make_member_user()
+    storage = UserScopedSkillStorage(str(member.id), host_path=str(skills_root))
+    config = SimpleNamespace(
+        skills=SimpleNamespace(get_skills_path=lambda: skills_root, container_path="/mnt/skills", use="deerflow.skills.storage.local_skill_storage:LocalSkillStorage"),
+        skill_evolution=SimpleNamespace(enabled=True, moderation_model_name=None),
+    )
+    monkeypatch.setattr(skills_router, "resolve_thread_virtual_path", lambda thread_id, path: archive)
+    monkeypatch.setattr(skills_router, "_get_user_skill_storage", lambda cfg: storage)
+    monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
+    monkeypatch.setattr(skills_router, "refresh_user_skills_system_prompt_cache_async", _refresh)
+
+    app = _make_test_app(config, user_factory=_make_member_user, bind_current_user=True)
+
+    with TestClient(app) as client:
+        first = client.post("/api/skills/install", json={"thread_id": "thread-1", "path": "mnt/user-data/outputs/member-skill.skill"})
+        second = client.post("/api/skills/install", json={"thread_id": "thread-1", "path": "mnt/user-data/outputs/member-skill.skill"})
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 409, second.text
+    assert "already exists" in second.json()["detail"]
+    # Installed under the caller's own user bucket, not a shared or admin tree.
+    assert (_user_custom_dir(tmp_path, str(member.id)) / "member-skill" / "SKILL.md").exists()
+
+
 @pytest.mark.parametrize("endpoint", ["thread", "upload"])
 @pytest.mark.parametrize("static_enabled", [True, False])
 @pytest.mark.parametrize("invalid_member", ["directory", "crc", "deflate", "encrypted", "unsupported_version"])
@@ -1686,6 +1736,89 @@ def _make_drain_test_config(skills_root: Path) -> SimpleNamespace:
     )
 
 
+def _build_member_skill_env(monkeypatch, tmp_path, *, skill_name: str):
+    """A non-admin member owning one custom skill, on a temporary base dir.
+
+    Identity is stubbed at both ends the routes read: ``_get_user_skill_storage``
+    returns the member's real (tmp-backed) storage, and ``get_effective_user_id``
+    resolves to the same id, so the storage and the cache markers agree.
+    """
+    from deerflow.config.paths import Paths
+
+    skills_root = tmp_path / "skills"
+    skills_root.mkdir()
+    monkeypatch.setattr("deerflow.config.paths.get_paths", lambda: Paths(base_dir=tmp_path))
+    monkeypatch.setattr("deerflow.config.paths._paths", None)
+
+    member_storage = UserScopedSkillStorage("member", host_path=str(skills_root))
+    skill_dir = _user_custom_dir(tmp_path, "member") / skill_name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(_skill_content(skill_name), encoding="utf-8")
+
+    async def _noop_async(user_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(skills_router, "_get_user_skill_storage", lambda cfg: member_storage)
+    monkeypatch.setattr(skills_router, "get_effective_user_id", lambda: "member")
+    monkeypatch.setattr("app.gateway.routers.skills.reload_extensions_config", lambda: None)
+    monkeypatch.setattr(skills_router, "refresh_user_skills_system_prompt_cache_async", _noop_async)
+
+    app = _make_test_app(_make_drain_test_config(skills_root), user_factory=_make_member_user)
+    return app, skills_root, skill_dir
+
+
+def test_member_toggles_own_custom_skill(monkeypatch, tmp_path):
+    """A non-admin member may disable a skill they own.
+
+    The state lands in their own ``_skill_states.json``; PUBLIC skills keep the
+    admin gate because their state is deployment-wide.
+    """
+    app, _, _ = _build_member_skill_env(monkeypatch, tmp_path, skill_name="member-skill")
+
+    with TestClient(app) as client:
+        response = client.put("/api/skills/member-skill", json={"enabled": False})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["enabled"] is False
+    states_file = _user_custom_dir(tmp_path, "member").parent / "_skill_states.json"
+    assert json.loads(states_file.read_text(encoding="utf-8"))["member-skill"] == {"enabled": False}
+
+
+def test_member_deletes_own_custom_skill(monkeypatch, tmp_path):
+    """Delete is open to the owner: 200 removes the tree, a second call is 404."""
+    app, _, skill_dir = _build_member_skill_env(monkeypatch, tmp_path, skill_name="member-skill")
+
+    with TestClient(app) as client:
+        first = client.delete("/api/skills/custom/member-skill")
+        second = client.delete("/api/skills/custom/member-skill")
+
+    assert first.status_code == 200, first.text
+    assert first.json() == {"success": True}
+    assert not skill_dir.exists()
+    assert second.status_code == 404, second.text
+
+
+def test_member_cannot_toggle_or_delete_a_public_skill(monkeypatch, tmp_path):
+    """Public content is not the member's to change.
+
+    Toggling writes shared state (403); deleting hits the read-only guard with a
+    pointing message (400) and leaves the built-in tree untouched.
+    """
+    app, skills_root, _ = _build_member_skill_env(monkeypatch, tmp_path, skill_name="member-skill")
+    public_dir = skills_root / "public" / "builtin-demo"
+    public_dir.mkdir(parents=True)
+    (public_dir / "SKILL.md").write_text(_skill_content("builtin-demo"), encoding="utf-8")
+
+    with TestClient(app) as client:
+        toggle = client.put("/api/skills/builtin-demo", json={"enabled": False})
+        removal = client.delete("/api/skills/custom/builtin-demo")
+
+    assert toggle.status_code == 403, toggle.text
+    assert removal.status_code == 400, removal.text
+    assert "built-in skill" in removal.json()["detail"]
+    assert (public_dir / "SKILL.md").exists()
+
+
 @pytest.mark.asyncio
 async def test_update_custom_skill_drains_mutation_tail_across_cancellation(monkeypatch, tmp_path):
     """A cancelled edit still settles the write/history/cache tail before unwinding."""
@@ -1734,7 +1867,7 @@ async def test_update_custom_skill_drains_mutation_tail_across_cancellation(monk
 
     monkeypatch.setattr(UserScopedSkillStorage, "write_custom_skill", _blocked_write)
 
-    request = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="admin")))
+    request = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="admin"), auth_source="session"))
     body = skills_router.CustomSkillUpdateRequest(content=_skill_content("demo-skill", "Edited skill"))
 
     task = asyncio.create_task(skills_router.update_custom_skill("demo-skill", body, request, config))
@@ -1804,7 +1937,7 @@ async def test_delete_custom_skill_drains_mutation_tail_across_cancellation(monk
 
     monkeypatch.setattr(UserScopedSkillStorage, "delete_custom_skill", _blocked_delete)
 
-    request = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="admin")))
+    request = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="admin"), auth_source="session"))
 
     task = asyncio.create_task(skills_router.delete_custom_skill("demo-skill", request, config))
     try:
@@ -1873,7 +2006,7 @@ async def test_update_custom_skill_logs_failed_drained_mutation_after_cancellati
 
     monkeypatch.setattr(UserScopedSkillStorage, "write_custom_skill", _failing_write)
 
-    request = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="admin")))
+    request = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="admin"), auth_source="session"))
     body = skills_router.CustomSkillUpdateRequest(content=_skill_content("demo-skill", "Edited skill"))
 
     task = asyncio.create_task(skills_router.update_custom_skill("demo-skill", body, request, config))
@@ -1949,7 +2082,7 @@ async def test_update_skill_drains_state_write_and_cache_refresh_across_cancella
     monkeypatch.setattr(skills_router, "get_effective_user_id", lambda: "default")
     monkeypatch.setattr(skills_router, "refresh_user_skills_system_prompt_cache_async", _refresh)
 
-    request = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="admin")))
+    request = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="admin"), auth_source="session"))
     body = skills_router.SkillUpdateRequest(enabled=False)
 
     task = asyncio.create_task(skills_router.update_skill("demo-skill", body, request, SimpleNamespace()))
