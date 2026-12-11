@@ -259,8 +259,10 @@ fences, including unclosed fences, in complete and streamed replies.
    [model registration reference](../../backend/docs/CONFIGURATION.md#models-registered-through-the-web)
    for the image-input and parameter constraints.
 
-   **Custom OpenAI-compatible** still supports existing/custom base URLs and
-   unauthenticated endpoints. **Advanced settings** retains display name, token
+   **Custom** (an OpenAI-compatible endpoint; the protocol is fixed by this
+   option, so the label does not name it) still supports existing/custom base
+   URLs and unauthenticated endpoints. **Advanced settings** retains display name,
+   token
    limits and vision overrides; unknown IDs do not receive invented capabilities.
    Leave the key blank on edit to retain it for the same connection. Switching
    provider or custom endpoint requires a new key, and preset models must be
@@ -293,8 +295,27 @@ fences, including unclosed fences, in complete and streamed replies.
    snapshots, while active runs retain their existing snapshot. Disabling a model
    removes it from future selection/resolution, so update any custom-agent or scheduled
    task definitions that explicitly reference it before disabling it.
-   Managed models are shared by the deployment, not personal API-key profiles, and
-   remain subject to the existing model authorization policy.
+   Models added there are shared by the deployment and remain subject to the
+   existing model authorization policy.
+
+   Every signed-in account may also keep its own models: **Settings → Models**,
+   reachable from the chat model picker's *Configure custom models* entry
+   (`/api/personal-models`). A personal catalog reuses the same editor, presets,
+   lists, connection test and encryption, but its owner is taken from the session
+   and a listing projects only that account's records. A custom base URL is the
+   prefix the client appends `/chat/completions` to, so enter it up to the version
+   path (`https://host/v1`): a pasted full endpoint is trimmed to that form on
+   save and on load, which also repairs records stored before this rule existed.
+   Names carry a `personal-` prefix
+   so they cannot shadow a YAML or shared model, and an entry is merged into a
+   *request-scoped* configuration snapshot only for its owner; active runs and
+   other accounts never see it. Because the endpoint is user-supplied, a custom
+   base URL may not resolve to this machine or its link-local neighbourhood
+   (loopback, `169.254.169.254`, `*.local`, `metadata.google.internal`); RFC1918
+   hosts stay allowed so an operator's own gateway keeps working. The catalogs
+   live under `$DEER_FLOW_HOME/personal-models/<hashed-user-id>/` with one `key`
+   shared by every personal catalog in that directory, so back that directory up
+   with the shared catalog — losing the key loses every account's models.
 
    The encrypted catalog and a generated local encryption key are stored in
    `$DEER_FLOW_HOME/managed-models/` (default `.deer-flow/managed-models/`). Persist
@@ -577,6 +598,6 @@ models:
 For containerized DeerFlow, loopback refers to the container. Use a host-reachable
 endpoint such as `http://host.docker.internal:8000/v1` on Docker Desktop, and
 configure the server to listen on an interface reachable from that container.
-For Web setup, use **Custom OpenAI-compatible** with the same endpoint and model
+For Web setup, use **Custom** with the same endpoint and model
 ID; no separate managed-provider preset is required. Streaming and tool calling
 depend on the selected model and server; check both before using it for agent tasks.

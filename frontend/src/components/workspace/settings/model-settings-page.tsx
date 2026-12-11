@@ -29,12 +29,23 @@ import {
   loadManagedModels,
   loadManagedModelProviders,
   modelDraft,
+  normalizeBaseURL,
   saveManagedModel,
   testManagedModel,
+  type ConfigModel,
   type ManagedModel,
   type ManagedModelProvider,
   type ModelConnection,
+  type ModelTestResult,
+  type SaveModelRequest,
 } from "@/core/models/management";
+import {
+  deletePersonalModel,
+  loadPersonalModels,
+  loadPersonalModelProviders,
+  savePersonalModel,
+  testPersonalModel,
+} from "@/core/models/personal-models";
 import { isStaticWebsiteOnly } from "@/core/static-mode";
 
 import { ModelCatalogDialog } from "./model-catalog-dialog";
@@ -60,21 +71,63 @@ function modelManagementError(
   return error instanceof Error ? error.message : text.failed;
 }
 
-export function ModelSettingsPage() {
+/**
+ * Shared models are deployment-wide (`/admin/models`); personal models are the
+ * signed-in account's own catalog (Settings → Models). Both render through this
+ * page, because the editor, validation and probe are identical — only the
+ * storage scope and who may write differ.
+ */
+export type ModelSettingsScope = "shared" | "personal";
+
+/** One row of either catalog: a shared config entry, a shared model, or a personal model. */
+type CatalogEntry = ManagedModel | ConfigModel;
+
+type SaveModel = (body: SaveModelRequest) => Promise<ManagedModel>;
+type TestModel = (
+  body: SaveModelRequest,
+  signal?: AbortSignal,
+) => Promise<ModelTestResult>;
+
+export function ModelSettingsPage({
+  scope = "shared",
+}: {
+  scope?: ModelSettingsScope;
+} = {}) {
   const { user } = useAuth();
   const { t } = useI18n();
+  const personal = scope === "personal";
+  // Editor and list strings are shared word for word with the console; only the
+  // personal catalog's framing words live in their own block.
   const text = t.settings.models;
+  const page = t.settings.personalModels;
   const client = useQueryClient();
-  const canManage = user?.system_role === "admin" && !isStaticWebsiteOnly();
-  const queryKey = ["managed-models", user?.id];
+  // A shared catalog changes what every account can pick, so only an
+  // administrator writes it. A personal catalog is private to whoever is signed
+  // in, so any account may write its own.
+  const canManage =
+    !isStaticWebsiteOnly() &&
+    user !== null &&
+    (personal || user.system_role === "admin");
+  const queryKey = personal
+    ? ["personal-models", user?.id]
+    : ["managed-models", user?.id];
+  const catalogKey = personal ? "personal-models" : "managed-models";
+  const loadCatalog: (signal?: AbortSignal) => Promise<{
+    models: CatalogEntry[];
+  }> = personal ? loadPersonalModels : loadManagedModels;
+  const loadProviders = personal
+    ? loadPersonalModelProviders
+    : loadManagedModelProviders;
+  const saveModel: SaveModel = personal ? savePersonalModel : saveManagedModel;
+  const testModel: TestModel = personal ? testPersonalModel : testManagedModel;
   const catalog = useQuery({
     queryKey,
-    queryFn: ({ signal }) => loadManagedModels(signal),
+    queryFn: ({ signal }) => loadCatalog(signal),
     enabled: canManage,
   });
   const providers = useQuery({
-    queryKey: ["managed-model-providers", user?.id],
-    queryFn: ({ signal }) => loadManagedModelProviders(signal),
+    queryKey: [personal ? "personal-model-providers" : "managed-model-providers", user?.id],
+    queryFn: ({ signal }) => loadProviders(signal),
     enabled: canManage,
     staleTime: Infinity,
   });
@@ -84,14 +137,16 @@ export function ModelSettingsPage() {
   const [search, setSearch] = useState("");
   async function refresh() {
     await Promise.all([
-      client.invalidateQueries({ queryKey: ["managed-models"] }),
+      client.invalidateQueries({ queryKey: [catalogKey] }),
+      // The picker reads `/api/models`; a saved or deleted personal model must
+      // appear (or vanish) there without a reload.
       client.invalidateQueries({ queryKey: MODELS_QUERY_KEY }),
     ]);
   }
   async function toggle(model: ManagedModel) {
     setPending(true);
     try {
-      await saveManagedModel({
+      await saveModel({
         config: { ...modelDraft(model), enabled: !model.enabled },
         expected_revision: model.revision,
       });
@@ -102,24 +157,43 @@ export function ModelSettingsPage() {
       setPending(false);
     }
   }
+  async function remove(model: ManagedModel) {
+    if (!personal) return;
+    if (!window.confirm(page.deleteConfirm)) return;
+    setPending(true);
+    try {
+      await deletePersonalModel(model.name);
+      await refresh();
+      toast.success(page.deleted);
+    } catch (error) {
+      toast.error(modelManagementError(error, text));
+    } finally {
+      setPending(false);
+    }
+  }
   return (
-    <SettingsSection title={text.title} description={text.description}>
+    <SettingsSection
+      title={personal ? page.title : text.title}
+      description={personal ? page.description : text.description}
+    >
       {!canManage ? (
-        <p>{text.adminOnly}</p>
+        <p>{personal ? page.signInRequired : text.adminOnly}</p>
       ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap gap-2">
-            <Button
-              disabled={pending || !providers.data}
-              onClick={() => setImporting(true)}
-            >
-              {text.importTitle}
-            </Button>
+            {!personal && (
+              <Button
+                disabled={pending || !providers.data}
+                onClick={() => setImporting(true)}
+              >
+                {text.importTitle}
+              </Button>
+            )}
             <Button
               disabled={pending || !providers.data}
               onClick={() => setEditing("new")}
             >
-              {text.add}
+              {personal ? page.add : text.add}
             </Button>
             <Button
               variant="outline"
@@ -153,7 +227,7 @@ export function ModelSettingsPage() {
                 model.model,
                 model.name,
                 model.display_name,
-                model.source === "managed" ? model.provider : "",
+                model.source === "config" ? "" : model.provider,
               ].some((value) =>
                 value
                   ?.toLocaleLowerCase()
@@ -170,7 +244,7 @@ export function ModelSettingsPage() {
                     {model.display_name || model.name}
                   </p>
                   <p className="text-muted-foreground text-sm">
-                    {model.source === "managed" && (
+                    {model.source !== "config" && (
                       <>
                         {model.provider === "openai-compatible"
                           ? text.customProvider
@@ -187,11 +261,11 @@ export function ModelSettingsPage() {
                         ? text.enabled
                         : text.disabled}
                   </p>
-                  {model.source === "managed" && model.conflict && (
+                  {model.source !== "config" && model.conflict && (
                     <p role="alert">{text.conflict}</p>
                   )}
                 </div>
-                {model.source === "managed" && (
+                {model.source !== "config" && (
                   <div className="flex gap-2">
                     <Button
                       variant="outline"
@@ -207,11 +281,20 @@ export function ModelSettingsPage() {
                     >
                       {model.enabled ? text.disable : text.enable}
                     </Button>
+                    {personal && (
+                      <Button
+                        variant="outline"
+                        disabled={pending}
+                        onClick={() => void remove(model)}
+                      >
+                        {page.delete}
+                      </Button>
+                    )}
                   </div>
                 )}
               </div>
             ))}
-          {importing && (
+          {importing && !personal && (
             <ModelCatalogDialog
               key={user?.id}
               models={(catalog.data?.models ?? []).filter(
@@ -224,11 +307,16 @@ export function ModelSettingsPage() {
           )}
           {editing && (
             <ModelEditor
-              key={`${user?.id}:${editing === "new" ? "new" : editing.name}`}
+              key={`${user?.id}:${personal ? "personal" : "shared"}:${
+                editing === "new" ? "new" : editing.name
+              }`}
               model={editing === "new" ? undefined : editing}
               close={() => setEditing(null)}
               saved={refresh}
               providers={providers.data?.providers ?? []}
+              save={saveModel}
+              probe={testModel}
+              defaultProvider={personal ? "openai-compatible" : "openai"}
             />
           )}
         </div>
@@ -242,15 +330,21 @@ function ModelEditor({
   close,
   saved,
   providers,
+  save,
+  probe,
+  defaultProvider,
 }: {
   model?: ManagedModel;
   close: () => void;
   saved: () => Promise<void>;
   providers: ManagedModelProvider[];
+  save: SaveModel;
+  probe: TestModel;
+  defaultProvider: string;
 }) {
   const { t } = useI18n();
   const text = t.settings.models;
-  const [draft, setDraft] = useState(() => modelDraft(model));
+  const [draft, setDraft] = useState(() => modelDraft(model, defaultProvider));
   const key = draft.api_key ?? "";
   const clearKey = draft.api_key === "";
   const [pending, setPending] = useState(false);
@@ -268,7 +362,8 @@ function ModelEditor({
   const sameConnection =
     model?.provider === draft.provider &&
     (draft.provider !== "openai-compatible" ||
-      model?.base_url === draft.base_url);
+      normalizeBaseURL(model?.base_url ?? "") ===
+        normalizeBaseURL(draft.base_url ?? ""));
   const canKeepKey = sameConnection && model?.has_api_key;
   const requiresKey =
     provider?.requires_api_key ?? draft.provider !== "openai-compatible";
@@ -293,25 +388,28 @@ function ModelEditor({
     abort.current?.abort();
   }
   function body() {
+    // Enter submits without blurring, so normalize here as well: a full
+    // endpoint would make the client request `/chat/completions` twice.
+    const { base_url: baseURL, ...rest } = draft;
     return {
-      config: draft,
+      config: baseURL ? { ...rest, base_url: normalizeBaseURL(baseURL) } : draft,
       expected_revision: model?.revision ?? null,
     };
   }
-  async function submit(test: boolean) {
-    if (missingKey && (test || draft.enabled)) {
+  async function submit(sendProbe: boolean) {
+    if (missingKey && (sendProbe || draft.enabled)) {
       setResult(text.missing_api_key);
       return;
     }
     setPending(true);
     setResult("");
     try {
-      if (test) {
+      if (sendProbe) {
         abort.current = new AbortController();
-        const response = await testManagedModel(body(), abort.current.signal);
+        const response = await probe(body(), abort.current.signal);
         if (active.current) setResult(text[response.message]);
       } else {
-        await saveManagedModel(body());
+        await save(body());
         await saved();
         if (active.current) {
           toast.success(text.saved);
@@ -505,4 +603,12 @@ function ModelEditor({
       </DialogContent>
     </Dialog>
   );
+}
+
+/**
+ * Settings → Models. The same page as the console's shared catalog, scoped to
+ * the signed-in account: anything saved here is private to it.
+ */
+export function PersonalModelSettingsPage() {
+  return <ModelSettingsPage scope="personal" />;
 }

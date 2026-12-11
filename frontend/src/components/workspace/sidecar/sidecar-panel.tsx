@@ -1043,6 +1043,7 @@ function SidecarModelSelector({
         models={models}
         selectedModelName={selectedModel.name}
         onModelSelect={onModelSelect}
+        onClose={() => onOpenChange(false)}
       />
     </ModelPicker>
   );

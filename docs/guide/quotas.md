@@ -73,6 +73,12 @@ reason, the submit time, and — once decided — who decided and when. Live ema
 win while an account exists; the snapshot on the row answers for accounts deleted
 afterwards, so the history never renders a bare UUID.
 
+`created_at` and `decided_at` leave as ISO 8601 **with an explicit offset**
+(`2026-12-11T07:57:49+00:00`), always UTC. SQLite drops `tzinfo` on read, so a
+stamp emitted as a bare wall clock would be parsed by a browser as its own local
+time — an operator at UTC+08:00 would read an ask made minutes earlier as
+"07:57" instead of "15:57". Keep the offset on anything added here.
+
 Approval **adds** the granted amount (defaulting to the ask) to the account's
 allowance in the same transaction that records the decision, and the row stores
 that increment. A grant is an increase: replacing the number would shrink an
@@ -101,12 +107,15 @@ separate, explicit decision.
 The operator console is its own surface at `/admin`, reached from the sidebar
 entry above "Settings", which only an administrator sees. It sits outside the
 workspace shell: the platform sidebar is replaced by the console rail, which
-lists "Users" (`/admin/users`) and "Quota requests" (`/admin/requests`) and ends
-with the way back to the platform. Each section renders on the right of that
-rail. `/admin` itself forwards to `/admin/users`, and `/workspace/admin` forwards
-there too so old bookmarks keep working; a signed-in non-admin who opens any of
-these paths is sent to `/workspace`. The users page holds the account table,
-account suspend/restore, inline allowance editing, password reset and deletion;
-the requests page holds the pending inbox and the full history. The allowance
-card at the top of `/workspace/usage` is the user's side: what is left, when it
-resets, and the request form.
+lists "Users" (`/admin/users`), "Quota requests" (`/admin/requests`) and "Models"
+(`/admin/models`), and ends with the way back to the platform. Each section
+renders on the right of that rail. `/admin` itself forwards to `/admin/users`,
+and `/workspace/admin` forwards there too so old bookmarks keep working; a
+signed-in non-admin who opens any of these paths is sent to `/workspace`. The
+users page holds the account table, account suspend/restore, inline allowance
+editing, password reset and deletion; the requests page holds the pending inbox
+and the full history; the models page is the shared model catalog that used to
+sit in the settings dialog, because what every account can pick is deployment
+configuration rather than a personal preference. The allowance card at the top
+of `/workspace/usage` is the user's side: what is left, when it resets, and the
+request form.

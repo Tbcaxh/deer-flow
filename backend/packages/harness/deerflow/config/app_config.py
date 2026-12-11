@@ -441,6 +441,10 @@ class AppConfig(BaseModel):
     # / ``get_tool_group_config`` O(1) instead of an O(n) ``next(...)`` scan per
     # call. Private attrs are excluded from serialization.
     _managed_model_names: set[str] = PrivateAttr(default_factory=set)
+    # Models merged from the *caller's* personal catalog. Only a request-scoped
+    # snapshot carries them (see ``personal_models.merge_personal_models``), which
+    # is how the models API tags a source and authorization recognises an owner.
+    _personal_model_names: set[str] = PrivateAttr(default_factory=set)
     _models_by_name: dict[str, ModelConfig] = PrivateAttr(default_factory=dict)
     _tools_by_name: dict[str, ToolConfig] = PrivateAttr(default_factory=dict)
     _tool_groups_by_name: dict[str, ToolGroupConfig] = PrivateAttr(default_factory=dict)

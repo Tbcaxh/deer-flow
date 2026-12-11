@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 import tempfile
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import suppress
@@ -47,6 +48,8 @@ from deerflow.config.extensions_config import (
 )
 from deerflow.runtime.user_context import get_effective_user_id
 from deerflow.skills import Skill
+from deerflow.skills import publishing as skill_publishing
+from deerflow.skills import submissions as skill_submissions
 from deerflow.skills.diagnostics import SkillLoadDiagnostic
 from deerflow.skills.export import SkillExportError, build_skill_export, export_manifest
 from deerflow.skills.installer import SkillAlreadyExistsError, SkillSecurityScanError
@@ -59,7 +62,7 @@ from deerflow.skills.security_static_scanner import (
     enforce_static_scan,
 )
 from deerflow.skills.storage import SkillStorage, get_or_new_user_skill_storage
-from deerflow.skills.types import SKILL_MD_FILE, SkillCategory
+from deerflow.skills.types import SKILL_MD_FILE, SkillCategory, SkillOrigin, is_skill_archive_name
 from deerflow.utils.atomic_write import cleanup_failed_atomic_write
 from deerflow.utils.file_io import await_drained
 from deerflow.utils.thread_id import ThreadId
@@ -107,6 +110,13 @@ class SkillResponse(BaseModel):
     category: SkillCategory = Field(..., description="Category of the skill (public, custom, or legacy)")
     enabled: bool = Field(default=True, description="Whether this skill is enabled")
     editable: bool = Field(default=False, description="Whether this skill can be edited/deleted (true only for custom)")
+    origin: SkillOrigin | None = Field(
+        default=None,
+        description=("For public skills: 'builtin' when the release ships it, 'managed' when an administrator published it to the team. Null for other categories."),
+    )
+    published_by: str | None = Field(None, description="User id of the administrator who published a managed skill")
+    published_at: str | None = Field(None, description="ISO timestamp of the last publication of a managed skill")
+    published: bool = Field(default=False, description="Whether a team-shared package with this name exists, even when the caller's own copy shadows it")
 
 
 class SkillsListResponse(BaseModel):
@@ -174,6 +184,73 @@ class SkillRollbackRequest(BaseModel):
         return value
 
 
+class SkillPublishRequest(BaseModel):
+    """Request model for publishing a custom skill to the team-shared set."""
+
+    overwrite: bool = Field(
+        default=False,
+        description="Replace an already published skill of the same name. Without it, publishing an existing name is a 409.",
+    )
+
+
+class SkillPublishResponse(BaseModel):
+    """Result of publishing (or re-publishing) one skill to the team."""
+
+    success: bool = Field(..., description="Whether the publication was applied")
+    skill_name: str = Field(..., description="Name of the published skill")
+    published_by: str | None = Field(None, description="User id of the publishing administrator")
+    published_at: str | None = Field(None, description="ISO timestamp of this publication")
+    overwritten: bool = Field(default=False, description="Whether an earlier publication was replaced")
+
+
+class SkillSubmissionReviewSummary(BaseModel):
+    """Bounded review outcome shown to the reviewer and the submitter."""
+
+    blockers: int = Field(default=0, description="Findings that make the package unsafe to share")
+    errors: int = Field(default=0, description="Findings that usually need a fix before sharing")
+    warnings: int = Field(default=0, description="Advisory findings")
+    infos: int = Field(default=0, description="Informational findings")
+    findings: list[dict[str, Any]] = Field(default_factory=list, description="Capped list of findings, most severe first")
+    truncated: bool = Field(default=False, description="Whether the findings list was shortened")
+
+
+class SkillSubmissionResponse(BaseModel):
+    """One entry of the review queue."""
+
+    id: str = Field(..., description="Submission id")
+    skill_name: str = Field(..., description="Name of the submitted skill")
+    status: Literal["pending", "approved", "rejected"] = Field(..., description="Queue state")
+    submitted_by: str = Field(..., description="User id of the submitter")
+    submitted_at: str = Field(..., description="ISO timestamp of the submission")
+    note: str | None = Field(None, description="Optional message the submitter attached")
+    review: SkillSubmissionReviewSummary | None = Field(
+        None,
+        description="Scan of the stored snapshot; null while the submission has not been scanned",
+    )
+    decided_at: str | None = Field(None, description="ISO timestamp of the decision")
+    decided_by: str | None = Field(None, description="User id of the reviewing administrator")
+    reason: str | None = Field(None, description="Why the submission was rejected")
+
+
+class SkillSubmissionListResponse(BaseModel):
+    """The submissions the caller may see."""
+
+    submissions: list[SkillSubmissionResponse] = Field(default_factory=list)
+
+
+class SkillSubmitRequest(BaseModel):
+    note: str | None = Field(None, max_length=2000, description="Optional message for the reviewer")
+
+
+class SkillSubmissionApproveRequest(BaseModel):
+    overwrite: bool = Field(default=False, description="Replace a team-shared skill of the same name that is already published")
+    note: str | None = Field(None, max_length=2000, description="Optional message recorded with the decision")
+
+
+class SkillSubmissionRejectRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=2000, description="Why the submission is refused; shown to the submitter")
+
+
 # Custom-skill mutations (edit, delete, rollback) each span three steps —
 # read the content being replaced, write the new content, append the history
 # entry. Those steps must not interleave between two requests: a request that
@@ -189,6 +266,7 @@ class SkillRollbackRequest(BaseModel):
 
 def _skill_to_response(skill: Skill) -> SkillResponse:
     """Convert a Skill object to a SkillResponse."""
+    is_public = skill.category == SkillCategory.PUBLIC
     return SkillResponse(
         name=skill.name,
         description=skill.description,
@@ -196,7 +274,46 @@ def _skill_to_response(skill: Skill) -> SkillResponse:
         category=skill.category,
         enabled=skill.enabled,
         editable=skill.category == SkillCategory.CUSTOM,
+        origin=skill.origin if is_public else None,
+        published_by=skill.published_by if is_public else None,
+        published_at=skill.published_at if is_public else None,
+        published=skill.published,
     )
+
+
+def _submission_to_response(record: dict[str, Any]) -> SkillSubmissionResponse:
+    """Convert a queue record to its API shape."""
+    decision = record.get("decision") if isinstance(record.get("decision"), dict) else {}
+    review = record.get("review") if isinstance(record.get("review"), dict) else None
+    return SkillSubmissionResponse(
+        id=str(record.get("id") or ""),
+        skill_name=str(record.get("skill_name") or ""),
+        status=record.get("status") if record.get("status") in {"pending", "approved", "rejected"} else "pending",
+        submitted_by=str(record.get("submitted_by") or ""),
+        submitted_at=str(record.get("submitted_at") or ""),
+        note=record.get("note"),
+        review=SkillSubmissionReviewSummary(**review) if review is not None else None,
+        decided_at=decision.get("decided_at"),
+        decided_by=decision.get("reviewer"),
+        reason=decision.get("reason"),
+    )
+
+
+def _review_findings_for_http(review: dict[str, Any]) -> list[dict[str, Any]]:
+    """Re-shape review findings into the security-finding contract clients parse."""
+    findings = review.get("findings") if isinstance(review.get("findings"), list) else []
+    return [
+        {
+            "rule_id": finding.get("rule_id") or "",
+            "severity": finding.get("severity") or "warning",
+            "file": finding.get("path"),
+            "line": finding.get("line"),
+            "message": finding.get("message") or "",
+            "remediation": finding.get("remediation"),
+        }
+        for finding in findings
+        if isinstance(finding, dict)
+    ]
 
 
 def _static_scan_http_detail(error: StaticScanBlockedError) -> dict:
@@ -482,7 +599,11 @@ async def list_skills(request: Request, config: AppConfig = Depends(get_config))
     "/skills/install",
     response_model=SkillInstallResponse,
     summary="Install Skill",
-    description=("Install a skill from a .skill file (ZIP archive) located in the caller's thread user-data directory. The skill is written to the caller's own custom skills; archives are never installed into another user's set."),
+    description=(
+        "Install a skill from a .skill or .zip archive (both are ZIP containers) located in the caller's "
+        "thread user-data directory. The skill is written to the caller's own custom skills; archives are "
+        "never installed into another user's set."
+    ),
 )
 async def install_skill(request: Request, body: SkillInstallRequest, config: AppConfig = Depends(get_config)) -> SkillInstallResponse:
     # Installing is a per-user write, not a shared-state mutation: the archive is
@@ -504,7 +625,7 @@ async def install_skill(request: Request, body: SkillInstallRequest, config: App
     "/skills/install/upload",
     response_model=SkillInstallResponse,
     summary="Upload and Install Skill",
-    description="Upload a local .skill archive and install it for the current user.",
+    description="Upload a local .skill or .zip archive and install it for the current user.",
     openapi_extra={
         "requestBody": {
             "required": True,
@@ -538,8 +659,8 @@ async def upload_and_install_skill(
             raise HTTPException(status_code=422, detail="Multipart field 'archive' must contain a file")
 
         filename = archive.filename or ""
-        if not filename.casefold().endswith(".skill"):
-            raise HTTPException(status_code=400, detail="Skill archive filename must end with .skill")
+        if not is_skill_archive_name(filename):
+            raise HTTPException(status_code=400, detail="Skill archive filename must end with .skill or .zip")
 
         await archive.seek(0)
         temporary_path = await asyncio.to_thread(_copy_uploaded_skill_archive, archive.file)
@@ -843,6 +964,433 @@ async def delete_custom_skill(skill_name: str, request: Request, config: AppConf
     except Exception as e:
         logger.error("Failed to delete custom skill %s: %s", skill_name, e, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to delete custom skill: {str(e)}")
+
+
+@router.post(
+    "/skills/{skill_name}/publish",
+    response_model=SkillPublishResponse,
+    summary="Publish Skill To Team",
+    description=(
+        "Snapshot one of the caller's own custom skills into the team-shared set. Every user then sees it as a public "
+        "skill, read-only, under /mnt/skills/public/. Administrator only: a publication changes the skill set every "
+        "tenant is prompted with, and it is the trust decision that lets the package's scripts run in their sandboxes. "
+        "The copied bytes are the publisher's copy at the time of the call, not a live reference."
+    ),
+)
+async def publish_custom_skill(
+    skill_name: str,
+    body: SkillPublishRequest,
+    request: Request,
+    config: AppConfig = Depends(get_config),
+) -> SkillPublishResponse:
+    await require_admin_user(request, detail=_ADMIN_REQUIRED_DETAIL)
+    try:
+        skill_name = skill_name.replace("\r\n", "").replace("\n", "")
+        SkillStorage.validate_skill_name(skill_name)
+
+        def _prepare_publish() -> tuple[SkillStorage, Path, bool]:
+            # Worker thread: storage construction, the existence probes and the
+            # static scan (which walks and parses every member) are blocking
+            # filesystem IO. Only the publisher's own custom tree is accepted as
+            # a source, so this cannot publish another user's package.
+            storage = _get_user_skill_storage(config)
+            source_dir = storage.get_custom_skill_dir(skill_name)
+            if not (source_dir / SKILL_MD_FILE).is_file():
+                raise FileNotFoundError(f"Custom skill '{skill_name}' not found. Only your own custom skills can be published.")
+            enforce_static_scan(source_dir, skill_name=skill_name, app_config=config)
+            return storage, source_dir, skill_publishing.managed_skill_exists(skill_name)
+
+        try:
+            storage, source_dir, replaced = await asyncio.to_thread(_prepare_publish)
+        except StaticScanBlockedError as e:
+            raise HTTPException(status_code=400, detail=_static_scan_http_detail(e)) from e
+        except StaticScannerError as e:
+            raise HTTPException(status_code=400, detail=f"Static security scan failed for skill '{skill_name}': {e}") from e
+
+        admin_id = get_effective_user_id()
+        builtin_root = storage.get_skills_root_path() / SkillCategory.PUBLIC.value
+
+        async def _persist_publish() -> dict:
+            def _copy_snapshot() -> dict:
+                # The copy takes the owner's mutation lock so the bytes captured
+                # are the bytes the scan judged, and the public projection lock
+                # so the sandbox view is rebuilt before the lock is released.
+                from deerflow.skills.projection import skill_projection_mutation
+
+                with custom_skill_mutation(storage), skill_projection_mutation(storage, "public"):
+                    return skill_publishing.publish_skill(
+                        source_dir,
+                        name=skill_name,
+                        published_by=admin_id,
+                        builtin_root=builtin_root,
+                        overwrite=body.overwrite,
+                    )
+
+            record = await asyncio.to_thread(_copy_snapshot)
+            # A publication changes every user's public set, so the prompt cache
+            # of every user must be dropped, not just the publisher's.
+            await asyncio.to_thread(clear_skills_system_prompt_cache)
+            await _publish_skills_cache_reset(None)
+            return record
+
+        record = await await_drained(_drain_skill_mutation("publish", _persist_publish))
+        logger.info("Skill %r published to the team set by %s", skill_name, admin_id)
+        return SkillPublishResponse(
+            success=True,
+            skill_name=skill_name,
+            published_by=record.get("published_by"),
+            published_at=record.get("published_at"),
+            overwritten=replaced,
+        )
+    except HTTPException:
+        raise
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except skill_publishing.SkillNameConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except SkillAlreadyExistsError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except Exception as e:
+        logger.error("Failed to publish skill %s: %s", skill_name, e, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to publish skill: {str(e)}") from e
+
+
+@router.delete(
+    "/skills/{skill_name}/publish",
+    summary="Unpublish Skill",
+    description=(
+        "Withdraw a team-shared skill. Users stop seeing it in their public set and the sandbox projection drops it on "
+        "the next rebuild; the publisher's own custom copy, any other user's custom copy of the same name, and a "
+        "release-bundled skill are never touched. Administrator only."
+    ),
+)
+async def unpublish_skill(skill_name: str, request: Request, config: AppConfig = Depends(get_config)) -> dict[str, bool]:
+    await require_admin_user(request, detail=_ADMIN_REQUIRED_DETAIL)
+    try:
+        skill_name = skill_name.replace("\r\n", "").replace("\n", "")
+        SkillStorage.validate_skill_name(skill_name)
+
+        async def _persist_unpublish() -> None:
+            def _remove() -> None:
+                from deerflow.skills.projection import skill_projection_mutation
+
+                storage = _get_user_skill_storage(config)
+                with skill_projection_mutation(storage, "public"):
+                    skill_publishing.unpublish_skill(skill_name)
+
+            await asyncio.to_thread(_remove)
+            await asyncio.to_thread(clear_skills_system_prompt_cache)
+            await _publish_skills_cache_reset(None)
+
+        await await_drained(_drain_skill_mutation("unpublish", _persist_unpublish))
+        logger.info("Skill %r withdrawn from the team set", skill_name)
+        return {"success": True}
+    except skill_publishing.SkillNotPublishedError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except Exception as e:
+        logger.error("Failed to unpublish skill %s: %s", skill_name, e, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to unpublish skill: {str(e)}") from e
+
+
+def _require_submission_id(submission_id: str) -> str:
+    """Reject an id that is not one this service minted.
+
+    Ids are directory names under the queue root, so a crafted value would be a
+    path traversal rather than a lookup. Answering 404 keeps a malformed id
+    indistinguishable from an unknown one.
+    """
+    if not re.fullmatch(r"[0-9a-f]{32}", submission_id):
+        raise HTTPException(status_code=404, detail=f"Skill submission '{submission_id}' not found.")
+    return submission_id
+
+
+async def _review_submitted_snapshot(package_dir: Path) -> dict[str, Any]:
+    """Run the deterministic package review on a stored submission snapshot."""
+
+    def _analyse() -> dict[str, Any]:
+        from deerflow.skills.review import LocalDirectoryReader, analyze_skill_package
+
+        return analyze_skill_package(LocalDirectoryReader(package_dir).read())
+
+    return await asyncio.to_thread(_analyse)
+
+
+async def _approve_submission(
+    submission_id: str,
+    *,
+    overwrite: bool,
+    note: str | None,
+    reviewer_id: str,
+    config: AppConfig,
+) -> SkillSubmissionResponse:
+    """Publish an approved snapshot into the team set.
+
+    Shared by the review endpoint and by an administrator's own submission,
+    which skips the queue because the administrator is the reviewer. Everything
+    that makes approval safe lives here: the snapshot digest is re-checked
+    against the reviewed bytes, a submission that was never scanned or that
+    still carries a blocker is refused, and the decision is written only after
+    the package is live.
+    """
+    record = await asyncio.to_thread(skill_submissions.read_submission, submission_id)
+    if record.get("status") != skill_submissions.PENDING:
+        raise HTTPException(status_code=409, detail=f"Submission '{submission_id}' is already {record.get('status')}.")
+    review = record.get("review") if isinstance(record.get("review"), dict) else None
+    if review is None:
+        raise HTTPException(status_code=409, detail="This submission has not been scanned yet; it cannot be approved.")
+    if int(review.get("blockers") or 0) > 0:
+        raise HTTPException(status_code=409, detail="This submission has blocking findings and cannot be approved.")
+    skill_name = str(record.get("skill_name") or "")
+    submitted_by = record.get("submitted_by")
+
+    def _publish() -> dict[str, Any]:
+        from deerflow.skills.projection import skill_projection_mutation
+
+        storage = _get_user_skill_storage(config)
+        # Re-reading the digest here is the check-then-use guard: the reviewer
+        # decided on these bytes, and only these bytes may be published.
+        package_dir = skill_submissions.verify_snapshot(record)
+        builtin_root = storage.get_skills_root_path() / SkillCategory.PUBLIC.value
+        with skill_projection_mutation(storage, "public"):
+            return skill_publishing.publish_skill(
+                package_dir,
+                name=skill_name,
+                published_by=reviewer_id,
+                source_user_id=str(submitted_by) if submitted_by else None,
+                builtin_root=builtin_root,
+                overwrite=overwrite,
+                scan_summary=review,
+            )
+
+    try:
+        await asyncio.to_thread(_publish)
+    except skill_submissions.SubmissionSnapshotError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except skill_publishing.SkillNameConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except SkillAlreadyExistsError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    try:
+        resolved = await asyncio.to_thread(
+            skill_submissions.mark_resolved,
+            submission_id,
+            skill_submissions.APPROVED,
+            reviewer=reviewer_id,
+            note=note,
+        )
+    except (skill_submissions.SubmissionConflictError, skill_submissions.SubmissionNotFoundError):
+        # The package is already live; losing the bookkeeping must not report a
+        # failure that would make the reviewer try again and hit a 409.
+        logger.warning("Published approved submission %s but could not record the decision", submission_id, exc_info=True)
+        resolved = dict(record, status=skill_submissions.APPROVED)
+
+    await asyncio.to_thread(clear_skills_system_prompt_cache)
+    await _publish_skills_cache_reset(None)
+    logger.info("Skill %r published to the team set from submission %s approved by %s", skill_name, submission_id, reviewer_id)
+    return _submission_to_response(resolved)
+
+
+@router.post(
+    "/skills/{skill_name}/submissions",
+    response_model=SkillSubmissionResponse,
+    status_code=202,
+    summary="Submit Skill For Team Review",
+    description=(
+        "Snapshot one of the caller's own custom skills into the review queue. An administrator approves it into the "
+        "team-shared set or rejects it with a reason. Submitting does not reserve the skill name, and does not change "
+        "what any user sees. An administrator's own submission is published immediately: the administrator is the "
+        "reviewer, so only the queue is skipped, never the static scan."
+    ),
+)
+async def submit_skill_for_review(
+    skill_name: str,
+    request: Request,
+    body: SkillSubmitRequest | None = None,
+    config: AppConfig = Depends(get_config),
+) -> SkillSubmissionResponse:
+    await get_current_user_from_request(request)
+    caller_id = get_effective_user_id()
+    try:
+        skill_name = skill_name.replace("\r\n", "").replace("\n", "")
+        SkillStorage.validate_skill_name(skill_name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    def _snapshot() -> dict[str, Any]:
+        # Worker thread: storage construction, the existence probe and the
+        # copy are blocking filesystem work. The submitter's mutation lock
+        # keeps the copy away from a concurrent edit of the same skill, so
+        # the snapshot is one coherent revision rather than a torn tree.
+        storage = _get_user_skill_storage(config)
+        source_dir = storage.get_custom_skill_dir(skill_name)
+        if not (source_dir / SKILL_MD_FILE).is_file():
+            raise FileNotFoundError(f"Custom skill '{skill_name}' not found. Only your own custom skills can be submitted.")
+        with custom_skill_mutation(storage):
+            return skill_submissions.create_submission(
+                source_dir,
+                skill_name=skill_name,
+                submitted_by=caller_id,
+                note=body.note if body else None,
+            )
+
+    try:
+        record = await asyncio.to_thread(_snapshot)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except skill_submissions.SubmissionConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except skill_submissions.SubmissionLimitError as e:
+        raise HTTPException(status_code=429, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    # The scan runs on the stored copy, outside the queue lock: it is the slow
+    # part, and a torn or edited source tree is exactly what it must not see.
+    try:
+        report = await _review_submitted_snapshot(skill_submissions.snapshot_dir(record))
+    except Exception as e:
+        await asyncio.to_thread(skill_submissions.delete_submission, str(record["id"]))
+        logger.error("Failed to scan skill submission %s: %s", record.get("id"), e, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to scan the submitted skill: {e}") from e
+
+    summary = skill_submissions.summarize_review(report) or {}
+    if int(summary.get("blockers") or 0) > 0:
+        # A blocker is a hard stop, not a review hint: the payload would run in
+        # every user's sandbox if it shipped, so it never enters the queue.
+        await asyncio.to_thread(skill_submissions.delete_submission, str(record["id"]))
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": f"Skill '{skill_name}' has blocking findings and was not submitted.",
+                "skill_name": skill_name,
+                "findings": _review_findings_for_http(summary),
+            },
+        )
+
+    record = await asyncio.to_thread(skill_submissions.record_review, str(record["id"]), report)
+
+    if await is_admin_user(request):
+        return await _approve_submission(
+            str(record["id"]),
+            overwrite=False,
+            note=body.note if body else None,
+            reviewer_id=caller_id,
+            config=config,
+        )
+    return _submission_to_response(record)
+
+
+@router.get(
+    "/skills/submissions",
+    response_model=SkillSubmissionListResponse,
+    summary="List Skill Submissions",
+    description=("List skill submissions newest first. An administrator sees every submission in the queue; any other caller sees only their own. Filter with ``status=pending|approved|rejected``."),
+)
+async def list_skill_submissions(
+    request: Request,
+    status: Literal["pending", "approved", "rejected"] | None = Query(None, description="Only return submissions in this state"),
+) -> SkillSubmissionListResponse:
+    await get_current_user_from_request(request)
+    viewer_is_admin = await is_admin_user(request)
+    records = await asyncio.to_thread(
+        skill_submissions.list_submissions,
+        user_id=None if viewer_is_admin else get_effective_user_id(),
+        status=status,
+    )
+    return SkillSubmissionListResponse(submissions=[_submission_to_response(record) for record in records])
+
+
+@router.post(
+    "/skills/submissions/{submission_id}/approve",
+    response_model=SkillSubmissionResponse,
+    summary="Approve Skill Submission",
+    description=("Publish the submitted snapshot into the team-shared set. The snapshot's digest must still match the bytes that were scanned, and a submission carrying a blocking finding can never be approved. Administrator only."),
+)
+async def approve_skill_submission(
+    submission_id: str,
+    request: Request,
+    body: SkillSubmissionApproveRequest | None = None,
+    config: AppConfig = Depends(get_config),
+) -> SkillSubmissionResponse:
+    await require_admin_user(request, detail=_ADMIN_REQUIRED_DETAIL)
+    _require_submission_id(submission_id)
+    try:
+        return await _approve_submission(
+            submission_id,
+            overwrite=bool(body.overwrite) if body else False,
+            note=body.note if body else None,
+            reviewer_id=get_effective_user_id(),
+            config=config,
+        )
+    except skill_submissions.SubmissionNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except (skill_submissions.SubmissionConflictError, skill_submissions.SubmissionSnapshotError) as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+
+
+@router.post(
+    "/skills/submissions/{submission_id}/reject",
+    response_model=SkillSubmissionResponse,
+    summary="Reject Skill Submission",
+    description="Refuse a pending submission and record the reason the submitter will see. The snapshot is deleted. Administrator only.",
+)
+async def reject_skill_submission(
+    submission_id: str,
+    body: SkillSubmissionRejectRequest,
+    request: Request,
+) -> SkillSubmissionResponse:
+    await require_admin_user(request, detail=_ADMIN_REQUIRED_DETAIL)
+    _require_submission_id(submission_id)
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="A rejection reason is required.")
+    reviewer_id = get_effective_user_id()
+    try:
+        resolved = await asyncio.to_thread(
+            skill_submissions.mark_resolved,
+            submission_id,
+            skill_submissions.REJECTED,
+            reviewer=reviewer_id,
+            note=reason,
+        )
+    except skill_submissions.SubmissionNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except skill_submissions.SubmissionConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    logger.info("Skill submission %s rejected by %s", submission_id, reviewer_id)
+    return _submission_to_response(resolved)
+
+
+@router.delete(
+    "/skills/submissions/{submission_id}",
+    summary="Withdraw Or Dismiss Skill Submission",
+    description=("Delete a submission and its snapshot. A submitter withdraws their own pending submission or dismisses their own rejection; an administrator may clear any entry. Another user's submission is reported as 404."),
+)
+async def delete_skill_submission(submission_id: str, request: Request) -> dict[str, bool]:
+    await get_current_user_from_request(request)
+    _require_submission_id(submission_id)
+    caller_id = get_effective_user_id()
+    try:
+        record = await asyncio.to_thread(skill_submissions.read_submission, submission_id)
+        if record.get("submitted_by") != caller_id and not await is_admin_user(request):
+            # Same answer as a missing id: the caller's own submissions are the
+            # only ones whose existence this route confirms.
+            raise skill_submissions.SubmissionNotFoundError(submission_id)
+        await asyncio.to_thread(skill_submissions.delete_submission, submission_id)
+    except skill_submissions.SubmissionNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    return {"success": True}
 
 
 @router.get("/skills/custom/{skill_name}/history", response_model=CustomSkillHistoryResponse, summary="Get Custom Skill History")

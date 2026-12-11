@@ -43,6 +43,12 @@ QUIET_CASES = [
     ("env-ref.json", '{"api_key": "${API_KEY}"}'),
     ("empty.json", '{"api_key": ""}'),
     ("unrelated.json", '{"other": "%s"}'),
+    # Documentation masks the value with a filler run. A skill that teaches key
+    # hygiene must not be blocked by the example showing what not to do.
+    ("masked.md", '**硬编码密钥**：❌ `api_key = "sk-live-xxxx"` 写进源码；✅ `os.getenv("API_KEY")`。'),
+    ("masked.yaml", "token: abc***"),
+    ("masked.env", "password=..."),
+    ("redacted.md", "client_secret: sk-live-redacted"),
 ]
 
 # The credential word is often the tail of a longer name separated by `_`, `.` or `-`
@@ -137,6 +143,35 @@ def test_non_credential_or_placeholder_values_stay_quiet(tmp_path: Path, filenam
     root = _write_package(tmp_path, filename, template % SECRET if "%s" in template else template)
 
     assert _secret_findings(root) == []
+
+
+def test_masked_example_stays_quiet_while_a_generated_value_is_reported(tmp_path: Path) -> None:
+    """A filler-run mask is documentation; a generated-looking value is not."""
+    doc_root = _write_package(
+        tmp_path / "doc",
+        "FAQ.md",
+        '- **硬编码密钥**：❌ `api_key = "sk-live-xxxx"` 写进源码；✅ `os.getenv("API_KEY")`。',
+    )
+    env_root = _write_package(tmp_path / "env", "app.env", "API_KEY=sk-live-9f8e7d6c5b4a3210ff")
+
+    assert _secret_findings(doc_root) == []
+    assert [finding["line"] for finding in _secret_findings(env_root)] == [1]
+
+
+def test_report_names_the_file_line_and_rule_for_a_blocked_support_file(tmp_path: Path) -> None:
+    """The install error must point at the span to fix, not only the file."""
+    from deerflow.skills.installer import SkillSecurityScanError, _read_additional_text
+
+    support = tmp_path / "FAQ.md"
+    support.write_text("intro\n\napi_key = " + SECRET + "\n", encoding="utf-8")
+
+    with pytest.raises(SkillSecurityScanError) as excinfo:
+        _read_additional_text(support, "FAQ.md", "demo/FAQ.md")
+
+    message = str(excinfo.value)
+    assert "demo/FAQ.md:3" in message
+    assert "secret-env-assignment" in message
+    assert SECRET not in message
 
 
 def test_json_key_spelling_reports_the_same_finding_as_yaml(tmp_path: Path) -> None:

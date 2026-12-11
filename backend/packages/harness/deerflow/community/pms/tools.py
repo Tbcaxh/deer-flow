@@ -39,7 +39,7 @@ def _client(runtime: Runtime | None = None) -> PmsClient:
 
 
 def _credential_hint() -> str:
-    return "该账号还没有配置 PMS Token：让用户在「设置 → 开放平台」添加平台标识 pms 并填入自己的 Token，不要向其索要 Token 明文，也不要改用其他账号的凭证。"
+    return "该账号还没有配置 PMS Token：让用户在「设置 → 外部系统服务」添加平台标识 pms 并填入自己的 Token，不要向其索要 Token 明文，也不要改用其他账号的凭证。"
 
 
 def _ok(payload: Any) -> str:
@@ -64,7 +64,7 @@ def _fail(exc: Exception) -> str:
     elif status == 404:
         hint = "项目不存在或当前 Token 无该项目权限；确认项目名称是否与用户给的一致。"
     elif status in (401, 403):
-        hint = "Token 无效或无权限，不要重试；让用户到「设置 → 开放平台」检查或更换自己的 Token。"
+        hint = "Token 无效或无权限，不要重试；让用户到「设置 → 外部系统服务」检查或更换自己的 Token。"
     return _ok({"ok": False, "status": status, "error": str(exc), "hint": hint})
 
 

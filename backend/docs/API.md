@@ -1257,10 +1257,12 @@ one still requires an administrator and returns `403` otherwise.
 
 #### Install Skill
 
-Install a `.skill` archive that already exists in the caller's thread user-data
-directory. Requires authentication; any signed-in user may install, because the
-archive is read from that user's own thread storage and the skill is written to
-that same user's custom skills.
+Install a `.skill` or `.zip` archive that already exists in the caller's thread
+user-data directory. Both suffixes name the same ZIP container: `.skill` is what
+export produces, `.zip` is what marketplaces and source repositories ship, so
+neither requires a rename. Requires authentication; any signed-in user may
+install, because the archive is read from that user's own thread storage and the
+skill is written to that same user's custom skills.
 
 ```http
 POST /api/skills/install
@@ -1291,8 +1293,9 @@ missing or is not a file. A skill name that already exists returns `409`.
 
 #### Upload and Install Skill
 
-Upload a local `.skill` archive and install it for the current user. Requires
-authentication; the archive is written only to the caller's own custom skills.
+Upload a local `.skill` or `.zip` archive and install it for the current user.
+Requires authentication; the archive is written only to the caller's own custom
+skills.
 
 ```http
 POST /api/skills/install/upload
@@ -1300,7 +1303,8 @@ Content-Type: multipart/form-data
 ```
 
 **Request Body:**
-- `archive`: The `.skill` file to install. The filename must end with `.skill`.
+- `archive`: The archive to install. The filename must end with `.skill` or
+  `.zip`. A file with any other suffix returns `400` before its contents are read.
 
 **Response:** the same shape as [Install Skill](#install-skill). An upload beyond
 the archive limit returns `413`. A missing `archive` field returns `422`; a
@@ -1376,6 +1380,204 @@ skills are rejected with `400`, and an unknown name returns `404`.
 
 ```http
 DELETE /api/skills/custom/{skill_name}
+```
+
+**Response:**
+```json
+{
+  "success": true
+}
+```
+
+#### Publish a Custom Skill to the Team
+
+Snapshot one of the caller's own custom skills into the team-shared set, where
+every user sees it as a public skill with `origin: "managed"`. Requires an
+authenticated administrator. The source must be the caller's own
+`users/<id>/skills/custom/<name>/` package; anything else is `404`.
+
+The package is copied to `{DEER_FLOW_HOME}/skills/managed/<name>/` after the
+deterministic SkillScan passes, and publication metadata (publisher, timestamp,
+source digest, scan summary) is written beside it in `.meta/`. Built-in skills
+ship with the deployment, so publishing a name `skills/public/` already owns is
+a `409`, as is re-publishing without `overwrite`.
+
+```http
+POST /api/skills/{skill_name}/publish
+```
+
+```json
+{
+  "overwrite": false
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "skill_name": "weekly-report",
+  "published_by": "6f1c...",
+  "published_at": "2026-12-11T01:20:41.512+00:00",
+  "overwritten": false
+}
+```
+
+`GET /api/skills` reports the result on every caller: `category: "public"` with
+`origin: "managed"`, plus `published_by` and `published_at`. `published` is true
+for any skill whose name has a team copy, including a publisher's own custom
+skill that shadows it.
+
+#### Unpublish a Team Skill
+
+Withdraw a team-shared skill. Requires an authenticated administrator. The
+managed package and its metadata are removed, the shared projection drops it on
+the next rebuild, and every user's prompt cache is invalidated. The publisher's
+own custom copy and a release-bundled skill of the same name are never touched.
+Withdrawing a name that was never published returns `404`.
+
+```http
+DELETE /api/skills/{skill_name}/publish
+```
+
+**Response:**
+```json
+{
+  "success": true
+}
+```
+
+The skill's entry in `extensions_config.json` is left in place and becomes inert
+until a package with that name is published again.
+
+#### Submit a Custom Skill for Team Review
+
+Ask for one of the caller's own custom skills to be shared with every user. Open
+to any authenticated user: only the caller's own `users/<id>/skills/custom/<name>/`
+package is accepted, and anything else is `404`. Nothing changes for any user
+until an administrator approves the request.
+
+The package is copied to `{DEER_FLOW_HOME}/skills/submissions/<id>/<name>/` and
+scanned; the scan runs on the stored copy, so approval can prove it publishes
+the bytes that were reviewed. A blocking finding (`severity: "blocker"`, e.g. a
+nested `SKILL.md` or a SkillScan `CRITICAL`) removes the snapshot and returns
+`400`, so an unsafe package never enters the queue.
+
+```http
+POST /api/skills/{skill_name}/submissions
+```
+
+```json
+{
+  "note": "Optional message for the reviewer"
+}
+```
+
+**Response:** `202`
+```json
+{
+  "id": "9c3a...",
+  "skill_name": "weekly-report",
+  "status": "pending",
+  "submitted_by": "6f1c...",
+  "submitted_at": "2026-12-11T02:00:00+00:00",
+  "note": "Optional message for the reviewer",
+  "review": {"blockers": 0, "errors": 0, "warnings": 1, "infos": 3, "findings": [], "truncated": false},
+  "decided_at": null,
+  "decided_by": null,
+  "reason": null
+}
+```
+
+Errors: `409` when that skill already has a pending submission or the submission
+would replace a reviewed snapshot mid-flight, `429` when the caller holds
+`MAX_PENDING_PER_USER` pending requests or has started `MAX_SUBMISSIONS_PER_DAY`
+in the past day. An administrator's own submission is published immediately --
+the administrator is the reviewer, so only the queue is skipped, never the scan.
+Its response carries `status: "approved"`.
+
+#### List Skill Submissions
+
+Newest first. An administrator receives the whole queue; every other caller
+receives only their own requests, so the response never names another user's
+work. `status` filters to `pending`, `approved` or `rejected`.
+
+```http
+GET /api/skills/submissions?status=pending
+```
+
+**Response:**
+```json
+{
+  "submissions": [
+    {
+      "id": "9c3a...",
+      "skill_name": "weekly-report",
+      "status": "pending",
+      "submitted_by": "6f1c...",
+      "submitted_at": "2026-12-11T02:00:00+00:00",
+      "note": null,
+      "review": {"blockers": 0, "errors": 0, "warnings": 1, "infos": 3, "findings": [], "truncated": false},
+      "decided_at": null,
+      "decided_by": null,
+      "reason": null
+    }
+  ]
+}
+```
+
+#### Approve a Skill Submission
+
+Publish the submitted snapshot into the team-shared set. Requires an
+authenticated administrator. Approval re-checks the stored package's digest
+against the one recorded at submission time, so a snapshot edited after review
+is a `409` rather than an unreviewed publication. A submission that was never
+scanned, or that still carries a blocking finding, cannot be approved (`409`).
+The published package records the submitter as `source_user_id` and the
+approving administrator as `published_by`.
+
+```http
+POST /api/skills/submissions/{submission_id}/approve
+```
+
+```json
+{
+  "overwrite": false,
+  "note": "Optional message recorded with the decision"
+}
+```
+
+**Response:** the submission with `status: "approved"`, `decided_by` and
+`decided_at`. A name `skills/public/` already owns is `409`, as is replacing an
+existing team skill without `overwrite`.
+
+#### Reject a Skill Submission
+
+Refuse a pending submission and record the reason the submitter will see.
+Requires an authenticated administrator. The snapshot is deleted with the
+decision; the submitter's own custom copy is untouched.
+
+```http
+POST /api/skills/submissions/{submission_id}/reject
+```
+
+```json
+{
+  "reason": "Too specific to one team; generalise the steps first."
+}
+```
+
+**Response:** the submission with `status: "rejected"` and `reason`.
+Resolving an entry twice is `409`.
+
+#### Withdraw or Dismiss a Skill Submission
+
+Delete a submission and its snapshot. A submitter withdraws their own pending
+request or dismisses their own rejection; an administrator may clear any entry.
+Another user's submission answers `404`.
+
+```http
+DELETE /api/skills/submissions/{submission_id}
 ```
 
 **Response:**

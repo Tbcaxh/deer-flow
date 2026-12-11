@@ -414,6 +414,12 @@ def _source_signature(storage: SkillStorage, scope: str) -> str:
     host_root = storage.get_skills_root_path()
     if scope == "public":
         _update_tree_digest(digest, host_root / SkillCategory.PUBLIC.value, "public")
+        # Published team skills join the public view, so their packages belong
+        # in this signature; without it a publish would leave every existing
+        # manifest looking fresh and the sandbox view stale.
+        managed_root = storage.managed_skills_root_path()
+        if managed_root is not None:
+            _update_tree_digest(digest, managed_root, "managed")
         state = {"extensions": _extensions_state()}
     elif scope == "user":
         user_custom_root = storage.get_user_custom_root()
@@ -554,6 +560,9 @@ def _thread_source_signature(
         # Local request catalogs keep every category under their own host root.
         for category in SkillCategory:
             _update_tree_digest(digest, host_root / category.value, category.value, follow_package_directory_symlinks=True)
+        managed_root = storage.managed_skills_root_path()
+        if managed_root is not None:
+            _update_tree_digest(digest, managed_root, "managed", follow_package_directory_symlinks=True)
         digest.update(json.dumps(_extensions_state(), sort_keys=True, separators=(",", ":")).encode())
     else:
         digest.update(f"public:{_source_signature(storage, 'public')}\0".encode())
@@ -588,25 +597,37 @@ def _load_public_skills(storage: SkillStorage, *, enabled_only: bool) -> list[Sk
     from deerflow.config.extensions_config import ExtensionsConfig
 
     public_root = storage.get_skills_root_path() / SkillCategory.PUBLIC.value
-    if not public_root.is_dir():
-        return []
     extensions = ExtensionsConfig.from_file()
     skills: list[Skill] = []
-    for current_root, dir_names, file_names in os.walk(public_root, followlinks=True):
-        dir_names[:] = sorted(name for name in dir_names if not name.startswith("."))
-        if SKILL_MD_FILE not in file_names:
+    if public_root.is_dir():
+        for current_root, dir_names, file_names in os.walk(public_root, followlinks=True):
+            dir_names[:] = sorted(name for name in dir_names if not name.startswith("."))
+            if SKILL_MD_FILE not in file_names:
+                continue
+            # Match the runtime loader: nested SKILL.md files inside a package are
+            # support data, not independently configurable skills.
+            dir_names.clear()
+            skill_file = Path(current_root) / SKILL_MD_FILE
+            skill = parse_skill_file(
+                skill_file,
+                category=SkillCategory.PUBLIC,
+                relative_path=skill_file.parent.relative_to(public_root),
+            )
+            if skill is None:
+                continue
+            enabled = extensions.is_skill_enabled(skill.name, SkillCategory.PUBLIC.value)
+            if not enabled_only or enabled:
+                skills.append(skill)
+
+    # Administrator-published team skills live outside the release tree but
+    # share the public category, so they are projected into the same view. The
+    # release tree was walked first: a built-in keeps a name it already owns,
+    # matching the precedence the catalog applies in ``load_skills``.
+    seen = {skill.relative_path for skill in skills}
+    for skill in storage._load_managed_skills():
+        if skill.relative_path in seen:
             continue
-        # Match the runtime loader: nested SKILL.md files inside a package are
-        # support data, not independently configurable skills.
-        dir_names.clear()
-        skill_file = Path(current_root) / SKILL_MD_FILE
-        skill = parse_skill_file(
-            skill_file,
-            category=SkillCategory.PUBLIC,
-            relative_path=skill_file.parent.relative_to(public_root),
-        )
-        if skill is None:
-            continue
+        seen.add(skill.relative_path)
         enabled = extensions.is_skill_enabled(skill.name, SkillCategory.PUBLIC.value)
         if not enabled_only or enabled:
             skills.append(skill)

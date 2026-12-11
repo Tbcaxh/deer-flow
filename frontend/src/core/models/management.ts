@@ -17,7 +17,8 @@ export type ModelDraft = {
 };
 export type ManagedModel = Omit<ModelDraft, "api_key"> & {
   revision: string;
-  source: "managed";
+  /** `personal` records live in the current account's own catalog. */
+  source: "managed" | "personal";
   has_api_key: boolean;
   conflict?: boolean;
 };
@@ -27,6 +28,20 @@ export type ManagedModelProvider = {
   requires_api_key: boolean;
   custom_endpoint: boolean;
 };
+
+/**
+ * Every OpenAI-compatible client appends `/chat/completions` itself, so a base
+ * URL copied from a provider console (which shows the whole endpoint) would
+ * request that path twice and fail with a 404 on the doubled path. Trim it the
+ * same way the Gateway does, so the field shows what will actually be used.
+ */
+export function normalizeBaseURL(value: string): string {
+  return value
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/(?:chat\/)?completions$/i, "")
+    .replace(/\/+$/, "");
+}
 export const loadManagedModelProviders = (signal?: AbortSignal) =>
   request<{ providers: ManagedModelProvider[] }>(
     "/providers",
@@ -83,26 +98,29 @@ export const loadManagedModels = (signal?: AbortSignal) =>
   );
 export const saveManagedModel = (body: SaveModelRequest) =>
   request<ManagedModel>("", "PUT", body);
+export type ModelTestResult = {
+  ok: boolean;
+  message:
+    | "success"
+    | "tool_call_missing"
+    | "connection_failed"
+    | "authentication_failed"
+    | "missing_api_key"
+    | "response_limit";
+};
 export const testManagedModel = (
   body: SaveModelRequest,
   signal?: AbortSignal,
-) =>
-  request<{
-    ok: boolean;
-    message:
-      | "success"
-      | "tool_call_missing"
-      | "connection_failed"
-      | "authentication_failed"
-      | "missing_api_key"
-      | "response_limit";
-  }>("/test", "POST", body, signal);
+) => request<ModelTestResult>("/test", "POST", body, signal);
 
-export function modelDraft(model?: ManagedModel): ModelDraft {
+export function modelDraft(
+  model?: ManagedModel,
+  fallbackProvider = "openai",
+): ModelDraft {
   return {
     name: model?.name ?? "",
     display_name: model?.display_name ?? "",
-    provider: model?.provider ?? "openai",
+    provider: model?.provider ?? fallbackProvider,
     model: model?.model ?? "",
     ...(model?.provider === "openai-compatible"
       ? { base_url: model.base_url ?? "" }

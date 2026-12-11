@@ -17,6 +17,7 @@ from deerflow.skills.review.models import stable_json_dumps
 from deerflow.skills.review.readers import ArchivePackageReader, InstalledSkillReader, LocalDirectoryReader, build_inline_snapshot
 from deerflow.skills.review.renderer import build_static_report, render_report_markdown
 from deerflow.skills.storage import get_or_new_skill_storage, get_or_new_user_skill_storage
+from deerflow.skills.types import SKILL_MD_FILE, is_skill_archive_name
 from deerflow.tools.types import Runtime
 
 logger = logging.getLogger(__name__)
@@ -114,7 +115,7 @@ def _snapshot_for_target(target: str, *, runtime: Runtime, inline_content: str |
 
     path = Path(target).expanduser()
     _ensure_local_target_allowed(path, user_id=user_id)
-    if path.suffix == ".skill":
+    if is_skill_archive_name(path):
         return ArchivePackageReader(path).read()
     return LocalDirectoryReader(path).read()
 
@@ -149,11 +150,11 @@ def _ensure_local_target_allowed(path: Path, *, user_id: str) -> None:
 
 
 def _ensure_local_target_is_package_or_archive(path: Path) -> None:
-    if path.suffix == ".skill":
+    if is_skill_archive_name(path):
         return
-    if path.is_dir() and (path / "SKILL.md").is_file():
+    if path.is_dir() and (path / SKILL_MD_FILE).is_file():
         return
-    raise ValueError("Local review targets must be .skill archives or directories containing a root SKILL.md")
+    raise ValueError("Local review targets must be .skill/.zip archives or directories containing a root SKILL.md")
 
 
 def _tool_message_content_payload(payload: dict) -> dict:

@@ -17,9 +17,10 @@ import zipfile
 import zlib
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from deerflow.config import get_app_config
 from deerflow.skills.package_files import MAX_MODEL_BYTES, MAX_MODEL_FILE_BYTES, MAX_MODEL_FILES, is_code_path, is_executable_binary_prefix
 from deerflow.skills.permissions import make_skill_tree_sandbox_readable
-from deerflow.skills.security_scanner import scan_skill_content
+from deerflow.skills.security_scanner import build_review_model, scan_skill_content
 from deerflow.skills.security_static_scanner import (
     StaticFinding,
     StaticScanBlockedError,
@@ -28,7 +29,9 @@ from deerflow.skills.security_static_scanner import (
     scan_archive_preflight,
     skill_scan_enabled,
 )
-from deerflow.skills.skillscan.orchestrator import contains_sensitive_package_content
+from deerflow.skills.skillscan.orchestrator import sensitive_package_content_finding
+from deerflow.skills.types import SKILL_MD_FILE
+from deerflow.utils.assembly_io import run_assembly
 from deerflow.utils.host_paths import windows_incompatible_segment
 
 logger = logging.getLogger(__name__)
@@ -40,6 +43,26 @@ logger = logging.getLogger(__name__)
 _MAX_MEMBER_PATH_BYTES = 1024
 _MAX_MEMBER_DEPTH = 33
 _MAX_MEMBER_SEGMENT_BYTES = 255
+
+# Model moderation is one network round trip per reviewed file (~12s measured on
+# a 102-file package), and a package can hold far more files than that. Serial
+# review pushed large installs past the reverse proxy's read timeout, so reviews
+# overlap under a fixed bound: it keeps provider rate limits, per-file model
+# construction and memory in check while cutting wall-clock time by roughly this
+# factor. Raising it is an operator call (a gateway may share a rate limit with
+# every other scan), hence the environment override rather than a constant.
+_DEFAULT_MODEL_REVIEW_CONCURRENCY = 6
+_MAX_MODEL_REVIEW_CONCURRENCY = 16
+
+
+def _model_review_concurrency() -> int:
+    """Resolve ``DEER_FLOW_SKILL_SCAN_CONCURRENCY``, clamped to a usable bound."""
+    raw = os.environ.get("DEER_FLOW_SKILL_SCAN_CONCURRENCY", "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return _DEFAULT_MODEL_REVIEW_CONCURRENCY
+    return max(1, min(value, _MAX_MODEL_REVIEW_CONCURRENCY))
 
 
 def _host_path_length(path: Path, *, windows: bool | None = None) -> int:
@@ -158,6 +181,15 @@ def resolve_skill_dir_from_archive(temp_path: Path) -> Path:
         raise ValueError("Skill archive is empty")
     if len(items) == 1 and items[0].is_dir():
         return items[0]
+    if not (temp_path / SKILL_MD_FILE).is_file():
+        # Archives built outside this project often pair the package directory
+        # with a README, a LICENSE or a marketplace manifest at the root, so the
+        # "single top-level directory" rule misses them. Follow the only
+        # directory that owns a root SKILL.md instead; two candidates stay an
+        # error because choosing one would silently install the wrong package.
+        candidates = [item for item in items if item.is_dir() and (item / SKILL_MD_FILE).is_file()]
+        if len(candidates) == 1:
+            return candidates[0]
     return temp_path
 
 
@@ -381,8 +413,10 @@ def _read_additional_text(path: Path, rel_path: str, location: str) -> tuple[str
     if size > MAX_MODEL_FILE_BYTES:
         raise SkillSecurityScanError(f"Security scan failed for {location}: additional text file exceeds the review size limit")
     content = "".join(parts)
-    if contains_sensitive_package_content(rel_path, content):
-        raise SkillSecurityScanError(f"Security scan blocked {location}: remove sensitive configuration before model review")
+    sensitive = sensitive_package_content_finding(rel_path, content)
+    if sensitive is not None:
+        at_line = f":{sensitive['line']}" if sensitive.get("line") else ""
+        raise SkillSecurityScanError(f"Security scan blocked {location}{at_line} ({sensitive['rule_id']}): remove sensitive configuration before model review")
     return content, size
 
 
@@ -393,10 +427,10 @@ def _read_required_text(path: Path, location: str) -> str:
         raise SkillSecurityScanError(f"Security scan failed for {location}: file must be valid UTF-8") from e
 
 
-async def _scan_skill_file_or_raise(content: str, rel_path: str, skill_name: str, *, executable: bool, static_findings: list[StaticFinding], app_config=None) -> None:
+async def _scan_skill_file_or_raise(content: str, rel_path: str, skill_name: str, *, executable: bool, static_findings: list[StaticFinding], app_config=None, review_model=None) -> None:
     location = f"{skill_name}/{rel_path}"
     try:
-        result = await scan_skill_content(content, executable=executable, location=location, app_config=app_config, static_findings=static_findings)
+        result = await scan_skill_content(content, executable=executable, location=location, app_config=app_config, static_findings=static_findings, review_model=review_model)
     except Exception as e:
         raise SkillSecurityScanError(f"Security scan failed for {location}: {e}") from e
 
@@ -407,7 +441,11 @@ async def _scan_skill_file_or_raise(content: str, rel_path: str, skill_name: str
             raise SkillSecurityScanError(f"Security scan blocked skill '{skill_name}': {reason}")
         raise SkillSecurityScanError(f"Security scan blocked {location}: {reason}")
     if executable and decision != "allow":
-        raise SkillSecurityScanError(f"Security scan rejected executable {location}: {reason}")
+        # Only an explicit allow installs executable content. Name the decision:
+        # a model that answers "warn" is refusing to approve, and without this
+        # the reason reads as if the scanner had blocked rather than withheld
+        # approval for content it judged borderline.
+        raise SkillSecurityScanError(f"Security scan rejected executable {location} (model decision: {decision}): {reason}")
     if decision not in {"allow", "warn"}:
         raise SkillSecurityScanError(f"Security scan failed for {location}: invalid scanner decision {decision!r}")
 
@@ -475,13 +513,51 @@ async def _prepare_model_review(skill_dir: Path, skill_name: str) -> list[tuple[
     return review_files
 
 
+async def _review_skill_file(content: str, rel_path: str, executable: bool, *, skill_name: str, static_findings: list[StaticFinding], app_config=None, review_model=None) -> None:
+    """Review one file whose text the caller already read."""
+    await _scan_skill_file_or_raise(content, rel_path, skill_name, executable=executable, static_findings=_findings_for_file(static_findings, rel_path), app_config=app_config, review_model=review_model)
+
+
 async def _scan_skill_archive_contents_or_raise(skill_dir: Path, skill_name: str, *, app_config=None) -> list[StaticFinding]:
     """Run the skill security scanner against all installable text and script files."""
-    static_findings = await _scan_static_skill_archive_or_raise(skill_dir, skill_name, app_config=app_config)
-    for rel_path, executable, content in await _prepare_model_review(skill_dir, skill_name):
-        if content is None:
-            content = await asyncio.to_thread(_read_required_text, skill_dir / rel_path, f"{skill_name}/{rel_path}")
-        await _scan_skill_file_or_raise(content, rel_path, skill_name, executable=executable, static_findings=_findings_for_file(static_findings, rel_path), app_config=app_config)
+    # Resolve the config once for the package. Every review used to resolve its own
+    # copy through the assembly pool, so a 100-file package queued 200 assemblies on
+    # 8 workers and starved the pool that agent construction shares.
+    config = app_config
+    if config is None:
+        config = await run_assembly(get_app_config)
+    static_findings = await _scan_static_skill_archive_or_raise(skill_dir, skill_name, app_config=config)
+    review_files = await _prepare_model_review(skill_dir, skill_name)
+
+    # One model for the whole package: construction is ~266ms and each one holds an
+    # assembly-pool slot, so per-file construction dominated the scan and starved
+    # agent construction. The reviews reuse this instance concurrently instead.
+    review_model = await build_review_model(app_config=config) if review_files else None
+
+    # Files are read here, on the reviewing coroutine, and exactly one window of
+    # reviews is in flight at a time: reads and model calls overlap, memory holds
+    # at most one window of text, and reviews still start in declaration order.
+    concurrency = _model_review_concurrency()
+    pending: list[asyncio.Task[None]] = []
+    try:
+        for rel_path, executable, content in review_files:
+            if content is None:
+                content = await asyncio.to_thread(_read_required_text, skill_dir / rel_path, f"{skill_name}/{rel_path}")
+            pending.append(asyncio.create_task(_review_skill_file(content, rel_path, executable, skill_name=skill_name, static_findings=static_findings, app_config=config, review_model=review_model)))
+            if len(pending) >= concurrency:
+                # Retire the oldest review before admitting another, so the window
+                # stays bounded and a failure surfaces for the file that the serial
+                # review would have reported first.
+                await pending.pop(0)
+        while pending:
+            await pending.pop(0)
+    except BaseException:
+        for task in pending:
+            task.cancel()
+        # Drain the cancelled reviews so their exceptions are retrieved rather than
+        # reported as unhandled by the loop.
+        await asyncio.gather(*pending, return_exceptions=True)
+        raise
     return static_findings
 
 

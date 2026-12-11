@@ -59,6 +59,9 @@ their credentials and enabled state stay per user.
 - **Archive install rejects a bad package with `ValueError`.** The route maps it
   to `400`. Any other exception becomes a `500` that echoes its message, which can
   name the extraction temp path, so check the extracted tree before reading it.
+- **`.skill` and `.zip` are one format.** Both suffixes are accepted through
+  `types.is_skill_archive_name`; the reader is always ZIP, so a new suffix check
+  written as `== ".skill"` rejects marketplace downloads that install fine.
 - **History is JSONL split on LF only.** Unicode line separators inside a saved
   field are data. Every history writer appends a whole record and its LF under
   `locked_history_file`: callers do not share a mutation lock, and a split or
@@ -67,6 +70,21 @@ their credentials and enabled state stay per user.
 - **Export is not a secret audit.** It returns raw saved files. Responses carry
   relative paths and generic errors, and limits are reported, not silently applied
   by truncation.
+
+## Team sharing
+
+`{DEER_FLOW_HOME}/skills/managed/` is published content and
+`skills/submissions/` is a request awaiting a decision; neither is a release tree.
+
+- **Publication and approval copy a snapshot, then digest.** Approval re-reads it
+  with `verify_snapshot`: the submitter can edit both their own tree and the queue,
+  so without the re-check a reviewer approves one version and users receive
+  another. `publishing.py` and `submissions.py` are filesystem-only; the router
+  owns scanning, locking and cache resets.
+- **Queue mutations take the queue-wide `queue_lock`**, because admission counts
+  every record to enforce the per-user caps.
+- **A pending submission does not reserve its name**, and a record whose `review`
+  is absent cannot be approved: the snapshot is copied before it is scanned.
 
 ## Scanning
 
@@ -80,6 +98,12 @@ their credentials and enabled state stay per user.
   already scanned, so that a long non-matching input costs linear time.
 - **The review core is read-only.** It does not import `app.*` and does not execute
   the scripts of the skill it reviews.
+- **Latency is per file, not per byte.** One review is a model round trip (~12s)
+  and a package can hold a hundred files, so the installer builds one review model
+  per package, runs a bounded window of reviews and caches `allow` verdicts by
+  content. Key the cache on content, the executable flag, the findings and the
+  model name: without any one of them a verdict answers a question the reviewer
+  never saw. Never cache a refusal, never let a broken cache change a verdict.
 
 ## Request-scoped secrets
 

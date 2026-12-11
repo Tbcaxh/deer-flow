@@ -8,7 +8,10 @@ import {
   waitFor,
 } from "@testing-library/react";
 
-import { ModelSettingsPage } from "@/components/workspace/settings/model-settings-page";
+import {
+  ModelSettingsPage,
+  PersonalModelSettingsPage,
+} from "@/components/workspace/settings/model-settings-page";
 import { GatewayApiError } from "@/core/api/errors";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { enUS } from "@/core/i18n/locales/en-US";
@@ -23,6 +26,12 @@ import {
   testManagedModel,
   type ManagedModel,
 } from "@/core/models/management";
+import {
+  deletePersonalModel,
+  loadPersonalModels,
+  loadPersonalModelProviders,
+  savePersonalModel,
+} from "@/core/models/personal-models";
 import { isStaticWebsiteOnly } from "@/core/static-mode";
 
 rs.mock("@/core/models/api", () => ({ loadModels: rs.fn() }));
@@ -36,6 +45,13 @@ rs.mock("@/core/models/management", () => ({
   saveManagedModel: rs.fn(),
   testManagedModel: rs.fn(),
 }));
+rs.mock("@/core/models/personal-models", () => ({
+  loadPersonalModels: rs.fn(),
+  loadPersonalModelProviders: rs.fn(),
+  savePersonalModel: rs.fn(),
+  testPersonalModel: rs.fn(),
+  deletePersonalModel: rs.fn(),
+}));
 
 const existing: ManagedModel = {
   ...modelDraft(),
@@ -47,6 +63,13 @@ const existing: ManagedModel = {
   source: "managed",
   has_api_key: true,
   revision: "v1",
+};
+const personalEntry: ManagedModel = {
+  ...existing,
+  name: "personal-custom",
+  display_name: "Personal Custom",
+  source: "personal",
+  revision: "p1",
 };
 const auth = (role: "admin" | "user") =>
   ({ user: { id: "admin-id", system_role: role } }) as ReturnType<
@@ -87,6 +110,21 @@ beforeEach(() => {
     ...existing,
     revision: "v2",
   });
+  rs.mocked(loadPersonalModels).mockResolvedValue({ models: [personalEntry] });
+  rs.mocked(loadPersonalModelProviders).mockResolvedValue({
+    providers: [
+      {
+        id: "openai-compatible",
+        display_name: "Custom OpenAI-compatible",
+        requires_api_key: false,
+        custom_endpoint: true,
+      },
+    ],
+  });
+  rs.mocked(savePersonalModel).mockResolvedValue({
+    ...personalEntry,
+    revision: "p2",
+  });
 });
 afterEach(() => {
   cleanup();
@@ -104,7 +142,7 @@ function CurrentModelPicker() {
   );
 }
 
-function mount(withPicker = false) {
+function mount(withPicker = false, scope: "shared" | "personal" = "shared") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -114,7 +152,7 @@ function mount(withPicker = false) {
   });
   render(
     <QueryClientProvider client={client}>
-      <ModelSettingsPage />
+      {scope === "personal" ? <PersonalModelSettingsPage /> : <ModelSettingsPage />}
       {withPicker && <CurrentModelPicker />}
     </QueryClientProvider>,
   );
@@ -294,7 +332,7 @@ test("custom endpoint is separate and allows no authentication", async () => {
     ).toBe(false),
   );
   fireEvent.click(screen.getByRole("button", { name: "Add model" }));
-  await selectProvider("Custom OpenAI-compatible");
+  await selectProvider("Custom");
   fireEvent.change(screen.getByLabelText("Base URL"), {
     target: { value: "http://localhost:9000/v1" },
   });
@@ -494,6 +532,23 @@ test("revision/name conflicts are localized and the unsaved draft survives", asy
   expect(screen.queryByText("private server detail")).toBeNull();
 });
 
+test("a pasted full chat endpoint is saved as its base URL", async () => {
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit model" }));
+  fireEvent.change(screen.getByLabelText("Base URL"), {
+    target: { value: "https://newapi.example.com:13001/v1/chat/completions" },
+  });
+  fireEvent.blur(screen.getByLabelText("Base URL"));
+  expect(screen.getByLabelText<HTMLInputElement>("Base URL").value).toBe(
+    "https://newapi.example.com:13001/v1",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saveManagedModel).toHaveBeenCalledTimes(1));
+  expect(rs.mocked(saveManagedModel).mock.calls[0]![0].config).toMatchObject({
+    base_url: "https://newapi.example.com:13001/v1",
+  });
+});
+
 test("changing a custom destination clears its key without losing model settings", async () => {
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "Edit model" }));
@@ -518,4 +573,50 @@ test("changing a custom destination clears its key without losing model settings
   expect(
     rs.mocked(saveManagedModel).mock.calls[0]![0].config,
   ).not.toHaveProperty("api_key");
+});
+
+// ── Personal scope (Settings → Models) ─────────────────────────────────────
+// The same page serves both scopes; these pin the differences: a plain account
+// may write its own catalog, and the shared console endpoints stay untouched.
+
+test("a signed-in account manages its own catalog without admin rights", async () => {
+  rs.mocked(useAuth).mockReturnValue({
+    user: { id: "user-id", system_role: "user" },
+  } as ReturnType<typeof useAuth>);
+  mount(false, "personal");
+
+  expect(
+    await screen.findByRole("button", { name: "Add my model" }),
+  ).toBeTruthy();
+  expect(await screen.findByText("Personal Custom")).toBeTruthy();
+  expect(loadPersonalModels).toHaveBeenCalled();
+  expect(loadManagedModels).not.toHaveBeenCalled();
+});
+
+test("a signed-out visit asks the visitor to sign in and loads nothing", () => {
+  rs.mocked(useAuth).mockReturnValue({
+    user: null,
+  } as ReturnType<typeof useAuth>);
+  mount(false, "personal");
+
+  expect(
+    screen.getByText(enUS.settings.personalModels.signInRequired),
+  ).toBeTruthy();
+  expect(loadPersonalModels).not.toHaveBeenCalled();
+});
+
+test("deleting a personal model confirms, calls the personal API and refreshes chat", async () => {
+  rs.mocked(useAuth).mockReturnValue({
+    user: { id: "user-id", system_role: "user" },
+  } as ReturnType<typeof useAuth>);
+  const confirm = rs.spyOn(window, "confirm").mockReturnValue(true);
+  const client = mount(false, "personal");
+
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+  await waitFor(() =>
+    expect(deletePersonalModel).toHaveBeenCalledWith("personal-custom"),
+  );
+  expect(client.getQueryState(["models"])?.isInvalidated).toBe(true);
+  confirm.mockRestore();
 });

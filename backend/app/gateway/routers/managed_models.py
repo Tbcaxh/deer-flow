@@ -2,21 +2,18 @@
 
 import asyncio
 import logging
-from contextlib import aclosing
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from app.gateway.deps import require_admin_user
+from app.gateway.model_probe import run_probe
 from app.gateway.persistent_writes import run_drained_write
-from deerflow.config.app_config import AppConfig, get_app_config
+from deerflow.config.app_config import get_app_config
 from deerflow.config.managed_model_providers import PROVIDERS
 from deerflow.config.managed_models import ManagedModel, ManagedModelInputError, ManagedModelStore, retained_api_key
-from deerflow.models.factory import create_chat_model
-from deerflow.models.reasoning import resolve_reasoning_contract
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +114,7 @@ async def save_model(request: Request, body: SaveModelRequest):
     return await run_drained_write("Save managed model", _save_with_failure_logging, (HTTPException,), body)
 
 
-def _probe_config(body: SaveModelRequest):
+def _probe_config(body: SaveModelRequest) -> ManagedModel:
     profile = body.config
     previous = None
     if body.expected_revision is not None:
@@ -127,30 +124,7 @@ def _probe_config(body: SaveModelRequest):
     profile = profile.model_copy(update={"api_key": retained_api_key(profile, previous)})
     if profile.provider != "openai-compatible" and not (profile.api_key and profile.api_key.get_secret_value()):
         raise ManagedModelInputError("This provider requires an API key")
-    return profile.runtime_config()
-
-
-def _build_probe(body: SaveModelRequest):
-    """Use exactly the same resolution, reasoning transforms and factory as chat."""
-    config = _probe_config(body)
-    contract = resolve_reasoning_contract(config)
-    # Required-thinking models cannot accept forced tool selection. Keep the
-    # bounded probe honest: auto selection may report tool_call_missing.
-    required = contract.thinking_required
-    # For an unrecognized model on a third-party preset, tool_choice forcing
-    # is not a verified capability. Use auto instead of inventing a contract.
-    force_tool = not required and (body.config.provider in {"openai-compatible", "openai", "anthropic"} or config.when_thinking_disabled is not None)
-    app_config = AppConfig.model_validate({"models": [config], "sandbox": {"use": "deerflow.sandbox.local:LocalSandboxProvider"}})
-    model = create_chat_model(
-        name=config.name,
-        app_config=app_config,
-        thinking_enabled=False,
-        attach_tracing=False,
-        model_overrides={"timeout": 15, "max_retries": 0, "max_tokens": 2048 if required else 32},
-    )
-    return model.bind_tools(
-        [{"type": "function", "function": {"name": "connection_check", "description": "Check the connection", "parameters": {"type": "object", "properties": {}}}}], tool_choice="connection_check" if force_tool else "auto"
-    )
+    return profile
 
 
 @router.post("/test")
@@ -158,21 +132,8 @@ async def test_model(request: Request, body: SaveModelRequest):
     """Send a bounded streaming tool-call probe without saving the profile."""
     await require_admin_user(request, detail=_ADMIN)
     try:
-        response = None
-        size = 0
-        chunks = 0
-        async with asyncio.timeout(20):
-            probe = await asyncio.to_thread(_build_probe, body)
-            async with aclosing(probe.astream([HumanMessage(content="Call connection_check.")], config={"callbacks": []})) as stream:
-                async for chunk in stream:
-                    size += len(str(chunk.content)) + len(str(chunk.tool_call_chunks)) + len(str(chunk.additional_kwargs))
-                    chunks += 1
-                    if size > 16384 or chunks > 256:
-                        return {"ok": False, "message": "response_limit"}
-                    response = chunk if response is None else response + chunk
-        if response is None or not any(call["name"] == "connection_check" and call["args"] == {} for call in response.tool_calls):
-            return {"ok": False, "message": "tool_call_missing"}
-        return {"ok": True, "message": "success"}
+        profile = await asyncio.to_thread(_probe_config, body)
+        return await run_probe(profile)
     except HTTPException:
         raise
     except ManagedModelInputError:

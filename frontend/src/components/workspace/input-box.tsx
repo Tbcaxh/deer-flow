@@ -3938,6 +3938,7 @@ export function InputBox({
                 models={models}
                 selectedModelName={selectedModel?.name}
                 onModelSelect={handleModelSelect}
+                onClose={() => setModelDialogOpen(false)}
               />
             </ModelPicker>
             {status === "streaming" && canSendBusyInput && (

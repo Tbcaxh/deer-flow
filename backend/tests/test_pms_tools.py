@@ -130,7 +130,7 @@ def test_missing_credential_points_at_settings(client, monkeypatch):
 
     assert client.calls == []
     assert result["ok"] is False
-    assert "设置 → 开放平台" in result["hint"]
+    assert "设置 → 外部系统服务" in result["hint"]
 
 
 def test_unwrap_handles_both_envelopes():

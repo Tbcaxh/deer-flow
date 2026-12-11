@@ -1,4 +1,4 @@
-# Open platform credentials
+# External system credentials
 
 Some skills call an external system on the user's behalf: `pms_*` tools read and
 write tasks in PMS, and the same pattern covers any platform that hands out an
@@ -6,7 +6,7 @@ API token. Those tokens are **per account**, not per deployment.
 
 ## Where a token lives
 
-Settings → **Open platform** stores one row per `(account, platform)` in the
+Settings → **External systems** stores one row per `(account, platform)` in the
 `open_platform_credentials` table. The token is encrypted with
 `DEER_FLOW_CREDENTIALS_KEY`; the list shows only its last four characters, and the
 secret is returned by a separate `GET /api/v1/open-platform/{key}/token` call
@@ -27,7 +27,7 @@ because a credential is a personal secret rather than deployment configuration.
 ## When an account has no token
 
 Tools that need one fail with `ok: false` and a hint pointing at Settings →
-Open platform. They do **not** fall back to another account's row, and they do
+External systems. They do **not** fall back to another account's row, and they do
 not read the legacy `~/.pms/token` file — that file was shared by every run in
 the deployment, so every account acted with the same upstream permissions.
 

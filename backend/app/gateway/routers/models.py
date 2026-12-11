@@ -15,12 +15,38 @@ from app.gateway.deps import get_config, get_optional_user_from_request
 from app.gateway.internal_auth import get_trusted_internal_owner_user_id
 from deerflow.config.app_config import AppConfig
 from deerflow.config.model_config import ModelConfig
+from deerflow.config.personal_models import merge_personal_models
 from deerflow.models.reasoning import reasoning_capabilities_payload, resolve_reasoning_contract
 from deerflow.models.selection import ModelScope, resolve_model_control
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["models"])
+
+
+def _effective_owner_id(user: object | None, owner: object | None) -> str | None:
+    """Whose personal catalog this request may see."""
+    principal = owner if owner is not None else user
+    user_id = getattr(principal, "id", None)
+    return str(user_id) if user_id else None
+
+
+async def _effective_config_for(request: Request, config: AppConfig) -> AppConfig:
+    """The shared snapshot plus the caller's own models.
+
+    Every model-name lookup on these routes goes through here, so a personal
+    name resolves exactly as the picker listed it: one catalog, one owner, and
+    the shared models win any collision. The merge runs in a worker because it
+    stats the caller's encrypted catalog.
+    """
+    user = await get_optional_user_from_request(request)
+    if user is None:
+        return config
+    owner = await _resolve_bound_owner_for_model_list(request)
+    user_id = _effective_owner_id(user, owner)
+    if user_id is None:
+        return config
+    return await asyncio.to_thread(merge_personal_models, config, user_id)
 
 
 async def _resolve_bound_owner_for_model_list(request: Request) -> object | None:
@@ -107,20 +133,23 @@ async def resolve_model_selection(body: ModelControlRequest, request: Request, c
     """Read-only preview. Never starts a run or changes model defaults."""
     listing = await list_models(request, config)
     visible_names = {model.name for model in listing.models}
-    visible_models = [model for model in config.models if model.name in visible_names]
+    # Resolve against the same snapshot the list came from, so a caller's own
+    # models are reachable by name as well as visible in the picker.
+    effective = await _effective_config_for(request, config)
+    user = await get_optional_user_from_request(request)
+    visible_models = [model for model in effective.models if model.name in visible_names]
     result = resolve_model_control(body.text, visible_models, model_name=body.model_name, scope=body.scope)
     if result["candidates"]:
-        user = await get_optional_user_from_request(request)
         if user is not None:
             owner = await _resolve_bound_owner_for_model_list(request)
             internal = _is_internal_caller(request, user)
             if result["status"] == "resolved":
-                await asyncio.to_thread(authorize_model_use, owner or user, result["model_name"], is_internal=internal, app_config=config)
+                await asyncio.to_thread(authorize_model_use, owner or user, result["model_name"], is_internal=internal, app_config=effective)
             else:
                 usable_names = set()
                 for candidate in result["candidates"]:
                     try:
-                        await asyncio.to_thread(authorize_model_use, owner or user, candidate["name"], is_internal=internal, app_config=config)
+                        await asyncio.to_thread(authorize_model_use, owner or user, candidate["name"], is_internal=internal, app_config=effective)
                     except HTTPException as exc:
                         if exc.status_code != 403:
                             raise
@@ -214,6 +243,13 @@ async def list_models(
                     visible_models = [] if fail_closed else config.models
 
     models = [_model_response(model) for model in visible_models]
+    if user is not None:
+        # The caller's own models sit beside the shared ones. The role allowlist
+        # governs only the shared catalog: a user's private model is authorized by
+        # ownership, so it is never filtered by a provider that has never heard of
+        # it. Non-owners see nothing, because the merge reads one catalog.
+        merged = await _effective_config_for(request, config)
+        models.extend(_model_response(model) for model in merged.models if model.name in merged._personal_model_names)
     return ModelsListResponse(
         models=models,
         token_usage=TokenUsageResponse(enabled=config.token_usage.enabled),
@@ -255,7 +291,7 @@ async def get_model(
         }
         ```
     """
-    model = config.get_model_config(model_name)
+    model = (await _effective_config_for(request, config)).get_model_config(model_name)
     if model is None:
         raise HTTPException(status_code=404, detail=f"Model '{model_name}' not found")
 

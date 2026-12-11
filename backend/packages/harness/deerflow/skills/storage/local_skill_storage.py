@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import errno
 import json
 import logging
@@ -16,9 +17,10 @@ from pathlib import Path
 from deerflow.config.runtime_paths import resolve_path
 from deerflow.constants import DEFAULT_SKILLS_CONTAINER_PATH
 from deerflow.skills.history_lock import locked_history_file
+from deerflow.skills.parser import parse_skill_file
 from deerflow.skills.permissions import make_skill_written_path_sandbox_readable
 from deerflow.skills.storage.skill_storage import SKILL_MD_FILE, SkillStorage, walk_skill_directories
-from deerflow.skills.types import SkillCategory
+from deerflow.skills.types import Skill, SkillCategory, SkillOrigin, is_skill_archive_name
 from deerflow.utils.atomic_write import cleanup_failed_atomic_write
 
 logger = logging.getLogger(__name__)
@@ -51,8 +53,13 @@ class LocalSkillStorage(SkillStorage):
         host_path: str | None = None,
         container_path: str = DEFAULT_SKILLS_CONTAINER_PATH,
         app_config=None,
+        managed_skills_root: str | Path | None = None,
     ) -> None:
         super().__init__(container_path=container_path)
+        # Tests and embedders can pin the team-shared root; production resolves
+        # it from the data directory so published packages never land in the
+        # release tree (which is git-tracked and mounted read-only in Docker).
+        self._managed_root_override = Path(managed_skills_root) if managed_skills_root is not None else None
         if host_path is None:
             from deerflow.config import get_app_config
 
@@ -74,6 +81,66 @@ class LocalSkillStorage(SkillStorage):
 
     def get_skills_root_path(self) -> Path:
         return self._host_root
+
+    def managed_skills_root_path(self) -> Path | None:
+        if self._managed_root_override is not None:
+            return self._managed_root_override
+        from deerflow.skills.publishing import managed_skills_root
+
+        return managed_skills_root()
+
+    def _load_managed_skills(self) -> list[Skill]:
+        """Parse administrator-published packages as ``PUBLIC`` with ``origin=MANAGED``.
+
+        Publication metadata is read per package so the management surface can
+        report provenance without a second pass over the filesystem. A missing
+        or unreadable record leaves the provenance fields empty; the package
+        itself is still valid because its frontmatter defines the catalog entry.
+        """
+        root = self.managed_skills_root_path()
+        if root is None or not root.is_dir():
+            return []
+        from deerflow.skills.publishing import read_published_metadata
+
+        published: list[Skill] = []
+        for current_root, dir_names, file_names in walk_skill_directories(root):
+            dir_names[:] = sorted(name for name in dir_names if not name.startswith("."))
+            if SKILL_MD_FILE not in file_names:
+                continue
+            dir_names.clear()
+            skill_file = Path(current_root) / SKILL_MD_FILE
+            skill = parse_skill_file(
+                skill_file,
+                category=SkillCategory.PUBLIC,
+                relative_path=skill_file.parent.relative_to(root),
+            )
+            if skill is None:
+                continue
+            metadata = read_published_metadata(skill.name, root=root) or {}
+            published_by = metadata.get("published_by")
+            published_at = metadata.get("published_at")
+            published.append(
+                dataclasses.replace(
+                    skill,
+                    origin=SkillOrigin.MANAGED,
+                    published_by=published_by if isinstance(published_by, str) else None,
+                    published_at=published_at if isinstance(published_at, str) else None,
+                )
+            )
+        return published
+
+    def _published_skill_names(self) -> set[str]:
+        """Flat names under the managed root that still hold a package.
+
+        Publication always writes ``managed/<name>/`` (no namespace nesting),
+        and a directory whose ``SKILL.md`` is gone is a torn removal, so it is
+        not reported. Dot directories hold the publication metadata and the
+        staging trees of an in-flight publish.
+        """
+        root = self.managed_skills_root_path()
+        if root is None or not root.is_dir():
+            return set()
+        return {entry.name for entry in root.iterdir() if entry.is_dir() and not entry.name.startswith(".") and (entry / SKILL_MD_FILE).is_file()}
 
     def custom_skill_exists(self, name: str) -> bool:
         return self.get_custom_skill_file(name).exists()
@@ -192,8 +259,8 @@ class LocalSkillStorage(SkillStorage):
             if not path.exists():
                 raise FileNotFoundError(f"Skill file not found: {archive_path}")
             raise ValueError(f"Path is not a file: {archive_path}")
-        if path.suffix != ".skill":
-            raise ValueError("File must have .skill extension")
+        if not is_skill_archive_name(path):
+            raise ValueError("File must have a .skill or .zip extension")
 
         custom_dir.mkdir(parents=True, exist_ok=True)
 

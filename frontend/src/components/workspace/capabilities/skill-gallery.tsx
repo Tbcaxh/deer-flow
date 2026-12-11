@@ -3,6 +3,8 @@
 import {
   DownloadIcon,
   LoaderIcon,
+  SendIcon,
+  Share2Icon,
   SparklesIcon,
   TrashIcon,
   UploadIcon,
@@ -41,19 +43,30 @@ import {
 import {
   useDeleteSkill,
   useEnableSkill,
+  usePublishSkill,
+  useSkillSubmissions,
   useSkills,
+  useSubmitSkillForReview,
+  useUnpublishSkill,
   useUploadSkillArchive,
+  useWithdrawSkillSubmission,
 } from "@/core/skills/hooks";
-import type { Skill } from "@/core/skills/type";
+import type { Skill, SkillSubmission } from "@/core/skills/type";
 import { env } from "@/env";
 
 import { CapabilityCard, CapabilityIcon } from "./capability-card";
 import { SkillDiagnostics } from "./skill-diagnostics";
 import { presentSkill } from "./skill-presentation";
+import { SkillSubmissionReview } from "./skill-submission-review";
 
 const SkillExportDialog = dynamic(() => import("./skill-export-dialog"), {
   ssr: false,
 });
+
+// `.skill` is the archive this app exports; marketplaces distribute the same
+// ZIP bytes as `.zip`. Check the suffix client-side only to fail fast — the
+// backend re-validates and parses whatever arrives.
+const SKILL_ARCHIVE_NAME = /\.(?:skill|zip)$/i;
 
 export function SkillGallery({ query = "" }: { query?: string } = {}) {
   const { t } = useI18n();
@@ -88,7 +101,10 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
   const { t, locale } = useI18n();
   const router = useRouter();
   function sourceLabel(skill: Skill) {
-    if (skill.category === "public") return t.capabilities.builtin;
+    if (skill.category === "public")
+      return skill.origin === "managed"
+        ? t.capabilities.teamSkills
+        : t.capabilities.builtin;
     if (skill.category === "custom") return t.capabilities.custom;
     if (skill.category === "integrations")
       return t.capabilities.integrationSkills;
@@ -104,6 +120,173 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
   const [pendingDeletion, setPendingDeletion] = useState<Skill | null>(null);
   const { mutate: deleteSkillMutation, isPending: isDeleting } =
     useDeleteSkill();
+  const { mutate: publishMutation, isPending: isPublishing } =
+    usePublishSkill();
+  const { mutate: unpublishMutation, isPending: isUnpublishing } =
+    useUnpublishSkill();
+  const { submissions } = useSkillSubmissions();
+  const { mutate: submitForReview, isPending: isSubmitting } =
+    useSubmitSkillForReview();
+  const { mutate: withdrawSubmission, isPending: isWithdrawing } =
+    useWithdrawSkillSubmission();
+  // Only the caller's own requests describe the caller's own cards. An
+  // administrator's queue view contains everyone's, so it is matched by name
+  // only inside the review tab.
+  const ownSubmissions = useMemo(() => {
+    const bySkill = new Map<string, SkillSubmission>();
+    for (const submission of submissions) {
+      if (submission.submitted_by !== user?.id) continue;
+      if (submission.status === "approved") continue;
+      if (!bySkill.has(submission.skill_name)) {
+        bySkill.set(submission.skill_name, submission);
+      }
+    }
+    return bySkill;
+  }, [submissions, user?.id]);
+  const selectedSubmission =
+    selectedSkill?.category === "custom"
+      ? ownSubmissions.get(selectedSkill.name)
+      : undefined;
+  const pendingReviewCount = submissions.filter(
+    (submission) => submission.status === "pending",
+  ).length;
+  const [pendingRequest, setPendingRequest] = useState<{
+    skill: Skill;
+    action: "submit" | "withdraw";
+    submissionId?: string;
+  } | null>(null);
+  const isRequestBusy = isSubmitting || isWithdrawing;
+  // One dialog drives both directions: publishing puts a copy in front of every
+  // user, withdrawing takes it away from all of them. Asking first keeps the
+  // administrator from flipping the team's skill set with a single click.
+  const [pendingPublish, setPendingPublish] = useState<{
+    skill: Skill;
+    action: "publish" | "unpublish";
+  } | null>(null);
+  const isPublishBusy = isPublishing || isUnpublishing;
+  const handleConfirmPublish = () => {
+    if (pendingPublish === null) return;
+    const { skill, action } = pendingPublish;
+    const title = presentSkill(skill, locale).title;
+    const finish = () => setPendingPublish(null);
+    if (action === "publish") {
+      publishMutation(
+        // A second publication of the same name is an explicit replacement of
+        // the version the team already runs.
+        { skillName: skill.name, overwrite: skill.published === true },
+        {
+          onSuccess: () => {
+            finish();
+            setSelectedSkill(null);
+            toast.success(
+              t.settings.skills.publishSuccess.replace("{name}", title),
+            );
+          },
+          onError: (error) => {
+            finish();
+            if (error instanceof SkillRequestError && error.status === 409) {
+              toast.error(t.settings.skills.publishAlreadyExists);
+            } else if (
+              error instanceof SkillRequestError &&
+              error.isAdminRequired
+            ) {
+              toast.error(t.settings.skills.adminRequired);
+            } else {
+              toast.error(
+                error instanceof Error
+                  ? error.message
+                  : t.settings.skills.publishFailed,
+              );
+            }
+          },
+        },
+      );
+      return;
+    }
+    unpublishMutation(skill.name, {
+      onSuccess: () => {
+        finish();
+        setSelectedSkill(null);
+        toast.success(
+          t.settings.skills.unpublishSuccess.replace("{name}", title),
+        );
+      },
+      onError: (error) => {
+        finish();
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : t.settings.skills.unpublishFailed,
+        );
+      },
+    });
+  };
+  const handleConfirmRequest = () => {
+    if (pendingRequest === null) return;
+    const { skill, action, submissionId } = pendingRequest;
+    const title = presentSkill(skill, locale).title;
+    if (action === "withdraw") {
+      if (submissionId === undefined) return;
+      withdrawSubmission(submissionId, {
+        onSuccess: () => {
+          setPendingRequest(null);
+          setSelectedSkill(null);
+          toast.success(
+            t.settings.skills.withdrawSuccess.replace("{name}", title),
+          );
+        },
+        onError: (error) => {
+          setPendingRequest(null);
+          toast.error(
+            error instanceof Error
+              ? error.message
+              : t.settings.skills.withdrawFailed,
+          );
+        },
+      });
+      return;
+    }
+    submitForReview(
+      { skillName: skill.name },
+      {
+        onSuccess: () => {
+          setPendingRequest(null);
+          setSelectedSkill(null);
+          toast.success(
+            t.settings.skills.requestSubmitted.replace("{name}", title),
+          );
+        },
+        onError: (error) => {
+          setPendingRequest(null);
+          if (error instanceof SkillRequestError && error.status === 409) {
+            toast.error(t.settings.skills.requestAlreadyPending);
+          } else if (
+            error instanceof SkillRequestError &&
+            error.status === 429
+          ) {
+            toast.error(t.settings.skills.requestLimitReached);
+          } else if (
+            error instanceof SkillRequestError &&
+            error.findings.length > 0
+          ) {
+            toast.error(error.message, {
+              description: (
+                <span className="whitespace-pre-line">
+                  {formatSkillSecurityFindings(error.findings)}
+                </span>
+              ),
+            });
+          } else {
+            toast.error(
+              error instanceof Error
+                ? error.message
+                : t.settings.skills.requestSubmitFailed,
+            );
+          }
+        },
+      },
+    );
+  };
   const handleConfirmDelete = () => {
     if (pendingDeletion === null) return;
     const name = pendingDeletion.name;
@@ -161,7 +344,7 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
     const archive = event.target.files?.[0];
     event.target.value = "";
     if (!archive) return;
-    if (!archive.name.toLowerCase().endsWith(".skill")) {
+    if (!SKILL_ARCHIVE_NAME.test(archive.name)) {
       toast.error(t.settings.skills.invalidArchive);
       return;
     }
@@ -240,6 +423,12 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
             <TabsTrigger value="custom" className="rounded-md px-3 text-xs">
               {t.capabilities.custom}
             </TabsTrigger>
+            {isAdmin && (
+              <TabsTrigger value="review" className="rounded-md px-3 text-xs">
+                {t.settings.skills.reviewTab}
+                {pendingReviewCount > 0 ? ` (${pendingReviewCount})` : ""}
+              </TabsTrigger>
+            )}
             <TabsTrigger value="all" className="rounded-md px-3 text-xs">
               {t.capabilities.allSkills}
             </TabsTrigger>
@@ -249,7 +438,7 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".skill"
+            accept=".skill,.zip"
             disabled={isArchiveUploadDisabled}
             className="sr-only"
             onChange={handleSkillArchive}
@@ -276,10 +465,14 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
         </div>
       </header>
       {query.trim() &&
-      (filter === "community" || filteredSkills.length === 0) ? (
+      (filter === "community" ||
+        filter === "review" ||
+        filteredSkills.length === 0) ? (
         <div className="text-muted-foreground py-20 text-center text-sm">
           {t.capabilities.noResults}
         </div>
+      ) : filter === "review" ? (
+        <SkillSubmissionReview />
       ) : filter === "community" ? (
         <Empty className="mt-5 rounded-2xl border border-dashed py-20">
           <EmptyHeader>
@@ -308,6 +501,10 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {filteredSkills.map((skill) => {
             const presentation = presentSkill(skill, locale);
+            const submission =
+              skill.category === "custom"
+                ? ownSubmissions.get(skill.name)
+                : undefined;
             // Public skills persist to the deployment-wide config, so only an
             // administrator may toggle them. Custom, legacy and integration
             // skills write the caller's own state file and are theirs to toggle.
@@ -317,7 +514,17 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
                 key={skill.name}
                 name={presentation.title}
                 description={presentation.description}
-                label={sourceLabel(skill)}
+                label={
+                  submission
+                    ? `${sourceLabel(skill)} · ${
+                        submission.status === "pending"
+                          ? t.settings.skills.submissionPendingBadge
+                          : t.settings.skills.submissionRejectedBadge
+                      }`
+                    : skill.published && skill.category === "custom"
+                      ? `${sourceLabel(skill)} · ${t.settings.skills.publishedBadge}`
+                      : sourceLabel(skill)
+                }
                 icon={
                   <CapabilityIcon
                     name={skill.name}
@@ -401,11 +608,117 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
               <div className="text-muted-foreground text-sm leading-7 whitespace-pre-wrap">
                 {selectedSkill.description}
               </div>
+              {selectedSubmission && (
+                <div className="rounded-lg border p-3 text-xs">
+                  {selectedSubmission.status === "pending" ? (
+                    <span className="text-muted-foreground">
+                      {t.settings.skills.submissionPendingBadge} ·{" "}
+                      {t.settings.skills.requestTeamPublish}
+                    </span>
+                  ) : (
+                    <span className="text-destructive">
+                      {t.settings.skills.submissionRejectionReason.replace(
+                        "{reason}",
+                        selectedSubmission.reason ?? "",
+                      )}
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
                 <span className="text-muted-foreground text-xs">
                   {selectedSkill.license || sourceLabel(selectedSkill)}
+                  {selectedSkill.published &&
+                    ` · ${t.settings.skills.publishedBadge}`}
                 </span>
                 <div className="flex gap-2">
+                  {!isAdmin &&
+                    selectedSkill.category === "custom" &&
+                    (selectedSubmission?.status === "pending" ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true" ||
+                          isRequestBusy
+                        }
+                        onClick={() => {
+                          setPendingRequest({
+                            skill: selectedSkill,
+                            action: "withdraw",
+                            submissionId: selectedSubmission.id,
+                          });
+                          setSelectedSkill(null);
+                        }}
+                      >
+                        {t.settings.skills.withdrawSubmission}
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true" ||
+                          isRequestBusy
+                        }
+                        onClick={() => {
+                          setPendingRequest({
+                            skill: selectedSkill,
+                            action: "submit",
+                          });
+                          setSelectedSkill(null);
+                        }}
+                      >
+                        <SendIcon className="size-4" />
+                        {selectedSubmission?.status === "rejected"
+                          ? t.settings.skills.resubmitForReview
+                          : t.settings.skills.requestTeamPublish}
+                      </Button>
+                    ))}
+                  {isAdmin && selectedSkill.category === "custom" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true" ||
+                        isPublishBusy
+                      }
+                      onClick={() => {
+                        setPendingPublish({
+                          skill: selectedSkill,
+                          action: "publish",
+                        });
+                        setSelectedSkill(null);
+                      }}
+                    >
+                      <Share2Icon className="size-4" />
+                      {selectedSkill.published
+                        ? t.settings.skills.republishToTeam
+                        : t.settings.skills.publishToTeam}
+                    </Button>
+                  )}
+                  {isAdmin &&
+                    (selectedSkill.origin === "managed" ||
+                      (selectedSkill.category === "custom" &&
+                        selectedSkill.published)) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true" ||
+                          isPublishBusy
+                        }
+                        onClick={() => {
+                          setPendingPublish({
+                            skill: selectedSkill,
+                            action: "unpublish",
+                          });
+                          setSelectedSkill(null);
+                        }}
+                      >
+                        {t.settings.skills.unpublishSkill}
+                      </Button>
+                    )}
                   {selectedSkill.category === "custom" && (
                     <Button
                       size="sm"
@@ -442,6 +755,119 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
                   )}
                 </div>
               </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={pendingPublish !== null}
+        onOpenChange={(open) => !open && setPendingPublish(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          {pendingPublish && (
+            <>
+              <DialogHeader>
+                <DialogTitle>
+                  {pendingPublish.action === "unpublish"
+                    ? t.settings.skills.unpublishTitle.replace(
+                        "{name}",
+                        presentSkill(pendingPublish.skill, locale).title,
+                      )
+                    : pendingPublish.skill.published
+                      ? t.settings.skills.publishOverwriteTitle
+                      : t.settings.skills.publishTitle}
+                </DialogTitle>
+                <DialogDescription>
+                  {pendingPublish.action === "unpublish"
+                    ? t.settings.skills.unpublishDescription
+                    : pendingPublish.skill.published
+                      ? t.settings.skills.publishOverwriteDescription.replace(
+                          "{name}",
+                          presentSkill(pendingPublish.skill, locale).title,
+                        )
+                      : t.settings.skills.publishDescription.replace(
+                          "{name}",
+                          presentSkill(pendingPublish.skill, locale).title,
+                        )}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  disabled={isPublishBusy}
+                  onClick={() => setPendingPublish(null)}
+                >
+                  {t.common.cancel}
+                </Button>
+                <Button
+                  variant={
+                    pendingPublish.action === "unpublish"
+                      ? "destructive"
+                      : "default"
+                  }
+                  disabled={isPublishBusy}
+                  onClick={handleConfirmPublish}
+                >
+                  {isPublishBusy
+                    ? t.common.loading
+                    : pendingPublish.action === "unpublish"
+                      ? t.settings.skills.unpublishSkill
+                      : t.settings.skills.publishToTeam}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={pendingRequest !== null}
+        onOpenChange={(open) => !open && setPendingRequest(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          {pendingRequest && (
+            <>
+              <DialogHeader>
+                <DialogTitle>
+                  {pendingRequest.action === "withdraw"
+                    ? t.settings.skills.withdrawSubmissionTitle.replace(
+                        "{name}",
+                        presentSkill(pendingRequest.skill, locale).title,
+                      )
+                    : t.settings.skills.requestTeamPublishTitle.replace(
+                        "{name}",
+                        presentSkill(pendingRequest.skill, locale).title,
+                      )}
+                </DialogTitle>
+                <DialogDescription>
+                  {pendingRequest.action === "withdraw"
+                    ? t.settings.skills.withdrawSubmissionDescription
+                    : t.settings.skills.requestTeamPublishDescription}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  disabled={isRequestBusy}
+                  onClick={() => setPendingRequest(null)}
+                >
+                  {t.common.cancel}
+                </Button>
+                <Button
+                  variant={
+                    pendingRequest.action === "withdraw"
+                      ? "destructive"
+                      : "default"
+                  }
+                  disabled={isRequestBusy}
+                  onClick={handleConfirmRequest}
+                >
+                  {isRequestBusy
+                    ? t.common.loading
+                    : pendingRequest.action === "withdraw"
+                      ? t.settings.skills.withdrawSubmission
+                      : t.settings.skills.requestTeamPublish}
+                </Button>
+              </DialogFooter>
             </>
           )}
         </DialogContent>

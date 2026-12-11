@@ -320,6 +320,7 @@ export const enUS: Translations = {
     },
     integrationSkills: "From plugins",
     sharedSkills: "Shared skills",
+    teamSkills: "Team",
     title: "Capability Center",
     description:
       "Add tools and skills that help Shiwei Agent Platform work your way.",
@@ -356,7 +357,7 @@ export const enUS: Translations = {
     pluginSettings: "Plugin settings",
     communityTitle: "Bring a skill from the community",
     communityDescription:
-      "Import a .skill file to manage and use it under My skills.",
+      "Import a .skill or .zip package to manage and use it under My skills.",
     skillEnabled: "Enable skill",
     manage: "Manage",
   },
@@ -574,6 +575,7 @@ export const enUS: Translations = {
     noModels: "No models available",
     favoriteModel: (displayName, name) => `Favorite ${displayName} (${name})`,
     sessionOnly: "Favorites are stored for this session only.",
+    configure: "Configure custom models",
   },
 
   // Citations
@@ -2353,7 +2355,9 @@ export const enUS: Translations = {
         "The endpoint responded, but did not return a tool call. Check the model’s tool support.",
       connection_failed:
         "Connection test failed. Check the endpoint, credentials, model ID and streaming/tool support.",
-      customProvider: "Custom OpenAI-compatible",
+      customProvider: "Custom",
+      endpointHint:
+        "Stop at the version path, e.g. https://host/v1 (no /chat/completions).",
       apiKey: "API Key",
       advanced: "Advanced settings",
       providerDefault: "Provider default",
@@ -2372,12 +2376,23 @@ export const enUS: Translations = {
       invalidModel:
         "Invalid model configuration. Check the provider, model ID and advanced settings.",
     },
+    personalModels: {
+      title: "My models",
+      description:
+        "Add models only you can use. Pick a built-in provider or point at a custom endpoint with its own API key and model name; saved models appear in the chat model picker. No other account can see or use them.",
+      add: "Add my model",
+      signInRequired: "Sign in to add your own models.",
+      delete: "Delete",
+      deleteConfirm:
+        "Deleting cannot be undone. Conversations using this model must pick another one. Delete it?",
+      deleted: "Model deleted",
+    },
     sections: {
       models: "Models",
       account: "Account",
       appearance: "Appearance",
       channels: "Channels",
-      openPlatform: "Open platform",
+      openPlatform: "External systems",
       memory: "Memory",
       subagents: "Subagents",
       notification: "Notification",
@@ -2854,9 +2869,9 @@ export const enUS: Translations = {
       adminRequired: "Admin privileges are required to manage agent skills.",
       installAdminRequired:
         "Admin privileges are required to install agent skills.",
-      installFromFile: "Install .skill",
+      installFromFile: "Install skill package",
       installingArchive: "Installing...",
-      invalidArchive: "Choose a file with the .skill extension.",
+      invalidArchive: "Choose a file with the .skill or .zip extension.",
       archiveTooLarge: "The skill archive must be 100 MiB or smaller.",
       installFailed: "Failed to install the skill archive.",
       installAlreadyExists: "This skill already exists",
@@ -2871,6 +2886,78 @@ export const enUS: Translations = {
       deleteNotFound: "This skill no longer exists. Refresh the skill list.",
       toggleAdminRequired:
         "Built-in skills are enabled or disabled by an administrator. Ask your administrator.",
+      publishToTeam: "Publish to team",
+      republishToTeam: "Republish",
+      unpublishSkill: "Unpublish",
+      publishTitle: "Publish to the team?",
+      publishDescription:
+        "A copy of “{name}” becomes available to every user in their built-in skills, read-only. Later edits to your own copy are not synced automatically — publish again to update it.",
+      publishOverwriteTitle: "Republish to the team?",
+      publishOverwriteDescription:
+        "The version of “{name}” the team currently uses is replaced by this one, and every user sees the new copy the next time skills load.",
+      publishSuccess: "Published “{name}” to the team.",
+      publishFailed: "Failed to publish the skill. Try again.",
+      publishAlreadyExists:
+        "A team skill with this name already exists. Use republish to update it.",
+      unpublishTitle: "Unpublish “{name}”?",
+      unpublishDescription:
+        "Every user stops seeing this skill; running tasks are unaffected. Your own copy is kept.",
+      unpublishSuccess: "Unpublished “{name}”.",
+      unpublishFailed: "Failed to unpublish the skill. Try again.",
+      publishedBadge: "Published",
+      requestTeamPublish: "Request team sharing",
+      requestTeamPublishTitle: "Request sharing “{name}” with the team?",
+      requestTeamPublishDescription:
+        "A snapshot of the skill goes to an administrator for review. Once approved, every user sees and can use it under “Built-in skills”. Editing your own copy afterwards does not change this request.",
+      requestSubmitted:
+        "Requested team sharing for “{name}”. Waiting for an administrator.",
+      requestAlreadyPending:
+        "This skill is already under review. Wait for the decision before requesting again.",
+      requestSubmitFailed: "Failed to submit the request. Try again.",
+      requestLimitReached:
+        "Too many pending requests, or today's submissions are used up. Wait for a decision and try again.",
+      withdrawSubmission: "Withdraw request",
+      withdrawSubmissionTitle: "Withdraw the sharing request for “{name}”?",
+      withdrawSubmissionDescription:
+        "The request and the snapshot taken with it are deleted. The skill itself is untouched, and you can request again later.",
+      withdrawSuccess: "Withdrew the sharing request for “{name}”.",
+      withdrawFailed: "Failed to withdraw the request. Try again.",
+      submissionPendingBadge: "Under review",
+      submissionRejectedBadge: "Rejected",
+      submissionRejectionReason: "Rejected: {reason}",
+      resubmitForReview: "Request again",
+      reviewTab: "Review",
+      reviewTitle: "Sharing requests awaiting review",
+      reviewHint:
+        "Approving publishes the snapshot taken at submission time to every user; rejecting deletes the snapshot and returns your reason to the submitter.",
+      reviewEmpty: "Nothing awaiting review",
+      reviewEmptyDescription:
+        "Requests appear here after a user picks “Request team sharing” on one of their own skills.",
+      reviewSubmittedBy: "Submitted by",
+      reviewNote: "Submitter note",
+      reviewScan: "Scan result",
+      reviewScanBlockers: "{count} blockers",
+      reviewScanErrors: "{count} errors",
+      reviewScanWarnings: "{count} warnings",
+      reviewScanClean: "No findings",
+      reviewNotScanned: "Not scanned yet",
+      approveSubmission: "Approve and publish",
+      approveSubmissionTitle: "Approve “{name}” and publish it to the team?",
+      approveSubmissionDescription:
+        "The package published is the snapshot taken at submission time, not the submitter's current copy. Every user sees it the next time their skills load.",
+      approveOverwrite:
+        "Replace the team skill already published under this name",
+      approveSuccess: "Approved and published “{name}”.",
+      approveFailed: "Failed to approve the request. Try again.",
+      rejectSubmission: "Reject",
+      rejectSubmissionTitle: "Reject the sharing request for “{name}”?",
+      rejectSubmissionDescription:
+        "The snapshot is deleted with the request, and the submitter sees your reason on their own skill.",
+      rejectReasonLabel: "Rejection reason",
+      rejectReasonPlaceholder:
+        "Explain what needs to change; the submitter sees this text",
+      rejectSuccess: "Rejected the sharing request for “{name}”.",
+      rejectFailed: "Failed to reject the request. Try again.",
     },
     notification: {
       title: "Notification",
@@ -2989,9 +3076,9 @@ export const enUS: Translations = {
     },
   },
   openPlatform: {
-    title: "Open platform",
+    title: "External systems",
     description:
-      "Your own tokens for external platforms. A credential belongs to this account only: the agent uses your token for that platform, and no other account can see or use it.",
+      "Your own tokens for external systems. A credential belongs to this account only: the agent uses your token for that system, and no other account can see or use it.",
     add: "Add platform",
     addTitle: "Add platform",
     editTitle: "Edit platform",
@@ -3022,7 +3109,7 @@ export const enUS: Translations = {
     removeConfirm:
       "Delete this platform? The agent will no longer be able to call it with your token.",
     required: "Platform name, key and token are required.",
-    empty: "No open platforms configured yet.",
+    empty: "No external systems configured yet.",
     emptyPms:
       "To use the PMS tools, add an entry with the key pms and your own token.",
     loadFailed: "Could not load the credentials. Try again.",
@@ -3032,10 +3119,11 @@ export const enUS: Translations = {
   admin: {
     title: "Administration",
     description:
-      "Manage accounts, token allowances and quota requests from one place.",
+      "Manage accounts, token allowances, quota requests and shared models from one place.",
     adminOnly: "This page is available to administrators only.",
     navUsers: "Users",
     navRequests: "Quota requests",
+    navModels: "Models",
     backToPlatform: "Back to Agent Platform",
     usersDescription: "Manage accounts, roles and token allowances.",
     requestsDescription:

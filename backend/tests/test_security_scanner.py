@@ -345,3 +345,139 @@ async def test_fail_open_logs_operator_visible_warning(monkeypatch, caplog):
         result = await scan_skill_content(SKILL_CONTENT, executable=False)
     assert result.decision == "warn"
     assert "failing open" in caplog.text
+
+
+# --- allow-verdict cache ---------------------------------------------------
+#
+# One review is a model round trip (~12s measured over a 102-file package), so an
+# identical file is not reviewed twice. Only ``allow`` is cached: replaying a
+# warn/block would freeze an exception-shaped refusal and hide a later fix.
+
+
+def _enable_verdict_cache(monkeypatch, cache_root):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("DEER_FLOW_SKILL_SCAN_CACHE", "1")
+    monkeypatch.setattr(
+        "deerflow.skills.security_scanner.get_paths",
+        lambda: SimpleNamespace(skill_scan_cache_dir=lambda: cache_root),
+    )
+
+
+def _counting_env(monkeypatch, response_content='{"decision":"allow","reason":"ok"}'):
+    model = _make_env(monkeypatch, response_content)
+    model.calls = 0
+    original = model.ainvoke
+
+    async def _counted(*args, **kwargs):
+        model.calls += 1
+        return await original(*args, **kwargs)
+
+    model.ainvoke = _counted
+    return model
+
+
+@pytest.mark.anyio
+async def test_allow_verdict_is_reused_without_a_second_model_call(tmp_path, monkeypatch):
+    _enable_verdict_cache(monkeypatch, tmp_path)
+    model = _counting_env(monkeypatch)
+
+    first = await scan_skill_content(SKILL_CONTENT, executable=True, location="demo/a.py")
+    second = await scan_skill_content(SKILL_CONTENT, executable=True, location="demo/renamed.py")
+
+    assert first.decision == second.decision == "allow"
+    assert model.calls == 1
+    assert "Cached" in second.reason
+    assert len(list(tmp_path.glob("*/*.json"))) == 1
+
+
+@pytest.mark.anyio
+async def test_warn_verdict_is_never_cached(tmp_path, monkeypatch):
+    _enable_verdict_cache(monkeypatch, tmp_path)
+    model = _counting_env(monkeypatch, '{"decision":"warn","reason":"borderline"}')
+
+    await scan_skill_content(SKILL_CONTENT, executable=True)
+    await scan_skill_content(SKILL_CONTENT, executable=True)
+
+    assert model.calls == 2
+    assert list(tmp_path.glob("*/*.json")) == []
+
+
+@pytest.mark.anyio
+async def test_cache_key_covers_executable_findings_and_content(tmp_path, monkeypatch):
+    _enable_verdict_cache(monkeypatch, tmp_path)
+    model = _counting_env(monkeypatch)
+
+    await scan_skill_content(SKILL_CONTENT, executable=True)
+    # Executability changes the question, so it must miss.
+    await scan_skill_content(SKILL_CONTENT, executable=False)
+    # So do the deterministic findings the prompt carries.
+    await scan_skill_content(SKILL_CONTENT, executable=True, static_findings=[{"rule_id": "python-subprocess", "severity": "HIGH", "line": 7}])
+    # And the content itself.
+    await scan_skill_content(SKILL_CONTENT + "\n# tweak\n", executable=True)
+
+    assert model.calls == 4
+
+
+@pytest.mark.anyio
+async def test_corrupt_cache_entry_falls_back_to_review(tmp_path, monkeypatch):
+    _enable_verdict_cache(monkeypatch, tmp_path)
+    model = _counting_env(monkeypatch)
+
+    await scan_skill_content(SKILL_CONTENT, executable=True)
+    entry = next(tmp_path.glob("*/*.json"))
+    entry.write_text("{not json", encoding="utf-8")
+
+    result = await scan_skill_content(SKILL_CONTENT, executable=True)
+
+    assert result.decision == "allow"
+    assert model.calls == 2
+
+
+@pytest.mark.anyio
+async def test_cache_opt_out_keeps_reviewing(tmp_path, monkeypatch):
+    _enable_verdict_cache(monkeypatch, tmp_path)
+    model = _counting_env(monkeypatch)
+
+    await scan_skill_content(SKILL_CONTENT, executable=True)
+    monkeypatch.setenv("DEER_FLOW_SKILL_SCAN_CACHE", "off")
+    await scan_skill_content(SKILL_CONTENT, executable=True)
+
+    assert model.calls == 2
+
+
+@pytest.mark.anyio
+async def test_supplied_review_model_skips_construction(monkeypatch):
+    """A caller reviewing many files builds one model; the scan must reuse it."""
+    model = _make_env(monkeypatch, '{"decision":"allow","reason":"ok"}')
+    monkeypatch.setattr(
+        "deerflow.skills.security_scanner.create_chat_model",
+        lambda **kwargs: pytest.fail("scan built a model although one was supplied"),
+    )
+
+    result = await scan_skill_content(SKILL_CONTENT, executable=True, review_model=model)
+
+    assert result.decision == "allow"
+    assert model.kwargs["config"] == {"run_name": "security_agent"}
+
+
+@pytest.mark.anyio
+async def test_build_review_model_honours_the_configured_name(monkeypatch):
+    from types import SimpleNamespace
+
+    from deerflow.skills.security_scanner import build_review_model
+
+    config = SimpleNamespace(skill_evolution=SimpleNamespace(moderation_model_name="moderation-1"))
+    built = {}
+
+    def _fake_create_chat_model(**kwargs):
+        built.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr("deerflow.skills.security_scanner.create_chat_model", _fake_create_chat_model)
+
+    await build_review_model(app_config=config, attach_tracing=False)
+
+    assert built["name"] == "moderation-1"
+    assert built["thinking_enabled"] is False
+    assert built["attach_tracing"] is False

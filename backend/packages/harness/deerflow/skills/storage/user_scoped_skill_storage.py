@@ -78,8 +78,14 @@ class UserScopedSkillStorage(LocalSkillStorage):
         host_path: str | None = None,
         container_path: str = DEFAULT_SKILLS_CONTAINER_PATH,
         app_config=None,
+        managed_skills_root: str | Path | None = None,
     ) -> None:
-        super().__init__(host_path=host_path, container_path=container_path, app_config=app_config)
+        super().__init__(
+            host_path=host_path,
+            container_path=container_path,
+            app_config=app_config,
+            managed_skills_root=managed_skills_root,
+        )
 
         from deerflow.config.paths import _validate_user_id, get_paths
 
@@ -293,6 +299,9 @@ class UserScopedSkillStorage(LocalSkillStorage):
         is_global_custom_fallback = (self._global_custom_root / normalized_name / SKILL_MD_FILE).exists()
         if is_global_public:
             raise ValueError(f"'{name}' is a built-in skill. Use the skill_manage tool to create your own version — it will shadow the built-in one.")
+        managed_root = self.managed_skills_root_path()
+        if managed_root is not None and (managed_root / normalized_name / SKILL_MD_FILE).exists():
+            raise ValueError(f"'{name}' is a team-shared skill published by an administrator and cannot be edited or deleted. Create a custom skill with another name if you need a modified workflow.")
         is_integration = any((candidate / SKILL_MD_FILE).exists() for candidate in self._integrations_root.glob(f"*/{normalized_name}") if candidate.is_dir())
         if is_global_custom_fallback:
             raise ValueError(f"'{name}' is a legacy shared skill (not editable). To customise it, create your own version with the same name — it will shadow the shared one.")

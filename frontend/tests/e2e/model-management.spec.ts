@@ -65,7 +65,7 @@ test("administrator adds, tests, edits and disables a shared model", async ({
     probes++;
     return route.fulfill({ json: { ok: true, message: "success" } });
   });
-  await page.goto(`/workspace/chats/${MOCK_THREAD_ID}?settings=models`);
+  await page.goto("/admin/models");
   await page.getByRole("button", { name: "Add model", exact: true }).click();
   await page.getByLabel("Model ID").fill("demo");
   await page.getByLabel("API Key", { exact: true }).fill("demo-key");

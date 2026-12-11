@@ -298,3 +298,34 @@ async def test_a_decided_request_survives_both_accounts(sf):
     assert history[0]["user_email"] == f"{user_id[:8]}@example.com", "the applicant stays identifiable"
     assert history[0]["decided_by_email"] == f"{admin_id[:8]}@example.com", "the decider stays identifiable"
     assert history[0]["user_deleted"] is True
+
+
+async def test_request_stamps_name_their_zone(sf):
+    """The reported symptom: an ask made at 15:57 local (07:57 UTC) reached the
+    operator's inbox stamped "07:57", eight hours behind their clock.
+
+    SQLite drops tzinfo on read, so the row's stamp reached the wire as a bare
+    UTC wall clock; a browser reads an offset-less ISO string as *its own* local
+    time. Every stamp must therefore carry an explicit offset.
+    """
+    user_id = await _user(sf)
+    request = await quota_mod.create_request(user_id, 50_000, "more room")
+
+    stamps = [request["created_at"]]
+    assert request["decided_at"] is None, "an open ask has no decision instant"
+
+    decided = await quota_mod.decide_request(request["id"], approve=True, decided_by=str(uuid4()))
+    assert decided is not None
+    stamps += [decided["created_at"], decided["decided_at"]]
+
+    # The history read goes through the same serializer as the create/decide
+    # responses, so it is pinned too — the inbox is where the bug was reported.
+    stamps += [item["created_at"] for item in await quota_mod.list_requests(user_id=user_id)]
+
+    for stamp in stamps:
+        parsed = datetime.fromisoformat(stamp)
+        assert parsed.tzinfo is not None, f"{stamp} has no offset: a browser would read it as local time"
+        assert parsed.utcoffset() == timedelta(0), f"{stamp} is not the UTC instant that was stored"
+
+    created = datetime.fromisoformat(request["created_at"])
+    assert abs(datetime.now(UTC) - created) < timedelta(minutes=5), "the stamp is the instant the ask was recorded"
