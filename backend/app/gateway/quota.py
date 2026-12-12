@@ -39,6 +39,7 @@ from deerflow.persistence.quota.model import (
 )
 from deerflow.persistence.run.model import RunRow
 from deerflow.persistence.user.model import UserRow
+from deerflow.utils.time import coerce_iso
 
 logger = logging.getLogger(__name__)
 
@@ -246,8 +247,14 @@ def _row_to_request(row: QuotaRequestRow, *, user_email: str | None = None, deci
         "granted_tokens": row.granted_tokens,
         "decided_by": row.decided_by,
         "decided_by_email": decided_by_email,
-        "decided_at": row.decided_at,
-        "created_at": row.created_at,
+        # Both stamps leave as ISO 8601 *with an offset*. SQLite drops tzinfo on
+        # read, so a bare ``datetime`` here serialized to "2026-12-11T07:57:49" —
+        # a UTC wall clock with nothing saying so. A browser reads an offset-less
+        # ISO string as *its own* local time, so an operator at UTC+08:00 saw an
+        # ask made minutes earlier stamped "07:57" instead of "15:57". ``coerce_iso``
+        # re-attaches UTC, which keeps the instant unambiguous for every client.
+        "decided_at": coerce_iso(row.decided_at) or None,
+        "created_at": coerce_iso(row.created_at),
     }
 
 

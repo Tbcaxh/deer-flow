@@ -314,7 +314,7 @@ def test_upload_skill_archive_installs_without_thread_workspace(monkeypatch, tmp
     assert not installed_paths[0].exists()
 
 
-def test_upload_skill_archive_rejects_non_skill_extension(monkeypatch):
+def test_upload_skill_archive_rejects_unknown_extension(monkeypatch):
     install_called = False
 
     class _Storage:
@@ -329,12 +329,41 @@ def test_upload_skill_archive_rejects_non_skill_extension(monkeypatch):
     with TestClient(app) as client:
         response = client.post(
             "/api/skills/install/upload",
-            files={"archive": ("not-a-skill.zip", b"zip bytes", "application/zip")},
+            files={"archive": ("not-a-skill.txt", b"plain bytes", "text/plain")},
         )
 
     assert response.status_code == 400
-    assert response.json()["detail"] == "Skill archive filename must end with .skill"
+    assert response.json()["detail"] == "Skill archive filename must end with .skill or .zip"
     assert install_called is False
+
+
+def test_upload_skill_archive_accepts_marketplace_zip_name(monkeypatch):
+    """A .zip filename reaches the installer: the suffix names, it does not decide."""
+    installed_names: list[str] = []
+
+    class _Storage:
+        async def ainstall_skill_from_archive(self, archive_path: Path) -> dict:
+            installed_names.append(archive_path.name)
+            assert archive_path.read_bytes() == b"zip bytes"
+            return {"success": True, "skill_name": "zipped-skill", "message": "ok"}
+
+    async def _refresh(user_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(skills_router, "_get_user_skill_storage", lambda cfg: _Storage())
+    monkeypatch.setattr(skills_router, "refresh_user_skills_system_prompt_cache_async", _refresh)
+    monkeypatch.setattr(skills_router, "get_effective_user_id", lambda: "default")
+    app = _make_test_app(SimpleNamespace())
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/skills/install/upload",
+            files={"archive": ("zipped-skill.zip", b"zip bytes", "application/zip")},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["skill_name"] == "zipped-skill"
+    assert len(installed_names) == 1
 
 
 def test_upload_skill_archive_keeps_multipart_openapi_contract():

@@ -10,6 +10,7 @@ import {
   loadQuotaRequests,
   type QuotaRequest,
 } from "@/core/quota/api";
+import { formatDateTime } from "@/core/utils/datetime";
 
 import { formatTokens } from "./format-tokens";
 import { useAdminAction } from "./use-admin-action";
@@ -27,7 +28,7 @@ type RequestFilter =
  * browser so the chip counts and the list always describe the same rows.
  */
 export function AdminRequestsPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [requests, setRequests] = useState<QuotaRequest[]>([]);
   const [filter, setFilter] = useState<RequestFilter>("pending");
   const [loadError, setLoadError] = useState("");
@@ -144,13 +145,13 @@ export function AdminRequestsPage() {
                     </p>
                   )}
                   <p className="text-muted-foreground text-xs">
-                    {new Date(request.created_at).toLocaleString()}
+                    {formatDateTime(request.created_at, locale)}
                     {request.decided_at && (
                       <>
                         {" · "}
                         {t.admin.decidedBy} {request.decided_by_email ?? "—"}
                         {" · "}
-                        {new Date(request.decided_at).toLocaleString()}
+                        {formatDateTime(request.decided_at, locale)}
                       </>
                     )}
                   </p>

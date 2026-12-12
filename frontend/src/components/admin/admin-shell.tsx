@@ -2,6 +2,7 @@
 
 import {
   ArrowLeftIcon,
+  BotIcon,
   InboxIcon,
   ShieldCheckIcon,
   UsersRoundIcon,
@@ -9,12 +10,14 @@ import {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { QueryClientProvider } from "@/components/query-client-provider";
 import { useI18n } from "@/core/i18n/hooks";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
   { href: "/admin/users", icon: UsersRoundIcon, label: "navUsers" },
   { href: "/admin/requests", icon: InboxIcon, label: "navRequests" },
+  { href: "/admin/models", icon: BotIcon, label: "navModels" },
 ] as const;
 
 /**
@@ -66,7 +69,13 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           </Link>
         </div>
       </aside>
-      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
+      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+        {/* Console sections that edit deployment-wide state (the shared model
+            catalog) read and write through react-query. The workspace shell
+            mounts this client; the console lives outside it, so it mounts its
+            own instead of making every section carry a provider. */}
+        <QueryClientProvider>{children}</QueryClientProvider>
+      </main>
     </div>
   );
 }

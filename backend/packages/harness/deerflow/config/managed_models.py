@@ -33,6 +33,27 @@ if TYPE_CHECKING:
 _lock = threading.RLock()
 _cache: tuple | None = None
 
+#: Paths an OpenAI-compatible client appends on its own.
+_COMPLETION_PATH_SUFFIXES = ("/chat/completions", "/completions")
+
+
+def _as_model_base_url(value: str) -> str:
+    """Trim a pasted full endpoint back to the prefix a client expects.
+
+    Every adapter here requests ``<base_url>/chat/completions`` itself, so a
+    user who copies the whole endpoint out of a provider's docs or an
+    ``newapi``-style console would otherwise send
+    ``/v1/chat/completions/chat/completions`` and get a 404. Accepting the
+    friendly form costs nothing: no base URL this catalog can serve ends with
+    that segment.
+    """
+    trimmed = value.rstrip("/")
+    lowered = trimmed.lower()
+    for suffix in _COMPLETION_PATH_SUFFIXES:
+        if lowered.endswith(suffix):
+            return trimmed[: -len(suffix)].rstrip("/")
+    return trimmed
+
 
 class ManagedModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -61,7 +82,7 @@ class ManagedModel(BaseModel):
             raise ValueError("Invalid endpoint URL") from None
         if url.scheme not in {"https", "http"} or not url.hostname or url.username is not None or url.password is not None or url.query or url.fragment or (port is not None and port == 0):
             raise ValueError("Use an HTTP(S) base URL without credentials, query or fragment")
-        return value.rstrip("/")
+        return _as_model_base_url(value)
 
     def public(self) -> dict:
         return {**self.model_dump(exclude={"api_key"}), "has_api_key": bool(self.api_key and self.api_key.get_secret_value()), "source": "managed"}
@@ -166,9 +187,18 @@ def retained_api_key(config: ManagedModel, previous: ManagedModel | None) -> Sec
 
 
 class ManagedModelStore:
-    def __init__(self):
-        self.path = runtime_home() / "managed-models" / "catalog.enc"
-        self.key_path = self.path.with_name("key")
+    """An encrypted model catalog.
+
+    ``path``/``key_path`` default to the shared administrator catalog. A caller
+    with a narrower scope (``personal_models.py``) passes its own catalog file so
+    validation, atomic writes and locking stay in one implementation, and can
+    point ``key_path`` at a key shared with its siblings instead of one key per
+    catalog.
+    """
+
+    def __init__(self, path: Path | None = None, key_path: Path | None = None):
+        self.path = path if path is not None else runtime_home() / "managed-models" / "catalog.enc"
+        self.key_path = key_path if key_path is not None else self.path.with_name("key")
 
     def _cipher(self, *, create: bool = False):
         from cryptography.fernet import Fernet
@@ -193,7 +223,7 @@ class ManagedModelStore:
             # Never include provider secrets or decrypted validation inputs.
             raise ValueError("Cannot read managed models; check the catalog and encryption key") from None
 
-    def save(self, config: ManagedModel, *, expected_revision: str | None, reserved_names: set[str] | None = None, deduplicate: bool = False, expected_source: tuple[str, str] | None = None) -> ManagedModel:
+    def save(self, config: ManagedModel, *, expected_revision: str | None, reserved_names: set[str] | None = None, deduplicate: bool = False, expected_source: tuple[str, str] | None = None, name_prefix: str = "") -> ManagedModel:
         with _lock, extensions_config_file_lock(self.path):
             records = self.list()
             if expected_source is not None and not any((item.name, item.revision) == expected_source for item in records):
@@ -208,7 +238,7 @@ class ManagedModelStore:
                 slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", config.model).strip("-._") or "model"
                 names = {item.name for item in records} | (reserved_names or set())
                 while True:
-                    name = f"{config.provider}-{slug}"[:85].rstrip("-._") + "-" + uuid4().hex[:12]
+                    name = f"{name_prefix}{config.provider}-{slug}"[:85].rstrip("-._") + "-" + uuid4().hex[:12]
                     if name not in names:
                         break
                 config = config.model_copy(update={"name": name})
@@ -234,6 +264,17 @@ class ManagedModelStore:
             cipher = self._cipher(create=True)
             self._write(self.path, cipher.encrypt(json.dumps(payload).encode("utf-8")))
             return saved
+
+    def delete(self, name: str) -> None:
+        """Remove one record. A missing name reports ``FileNotFoundError``."""
+        with _lock, extensions_config_file_lock(self.path):
+            records = self.list()
+            remaining = [item for item in records if item.name != name]
+            if len(remaining) == len(records):
+                raise FileNotFoundError("Model no longer exists")
+            payload = [{**item.model_dump(exclude={"api_key"}), "api_key": item.api_key.get_secret_value() if item.api_key else None} for item in remaining]
+            cipher = self._cipher()
+            self._write(self.path, cipher.encrypt(json.dumps(payload).encode("utf-8")))
 
     @staticmethod
     def _write(path: Path, content: bytes) -> None:

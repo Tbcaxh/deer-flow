@@ -301,6 +301,7 @@ export const zhCN: Translations = {
     },
     integrationSkills: "来自插件",
     sharedSkills: "共享技能",
+    teamSkills: "团队共享",
     title: "能力中心",
     description: "为你的工作添加工具与技能，让是为智能体平台更懂你的工作方式。",
     plugins: "插件",
@@ -333,7 +334,7 @@ export const zhCN: Translations = {
     pluginSettings: "插件配置",
     communityTitle: "从社区带来新的技能",
     communityDescription:
-      "导入你找到的 .skill 文件，即可在「我的技能」中管理和使用。",
+      "导入你找到的 .skill 或 .zip 技能包，即可在「我的技能」中管理和使用。",
     skillEnabled: "启用技能",
     manage: "管理",
   },
@@ -540,6 +541,7 @@ export const zhCN: Translations = {
     noModels: "暂无可用模型",
     favoriteModel: (displayName, name) => `收藏 ${displayName}（${name}）`,
     sessionOnly: "收藏仅在本次会话中保留。",
+    configure: "配置自定义模型",
   },
 
   // Citations
@@ -2202,7 +2204,9 @@ export const zhCN: Translations = {
         "接口已响应，但未返回工具调用，请检查模型的工具调用能力。",
       connection_failed:
         "连接测试失败，请检查接口地址、凭据、模型 ID 以及流式输出和工具调用支持。",
-      customProvider: "自定义 OpenAI-compatible",
+      customProvider: "自定义",
+      endpointHint:
+        "填到 /v1 即可，例如 https://host/v1（无需 /chat/completions）。",
       apiKey: "API Key",
       advanced: "高级设置",
       providerDefault: "厂商默认值",
@@ -2219,12 +2223,23 @@ export const zhCN: Translations = {
         "请检查 API Key 和能力覆盖配置。清除预设模型密钥前须先停用模型。",
       invalidModel: "模型配置无效，请检查厂商、模型 ID 和高级设置。",
     },
+    personalModels: {
+      title: "我的模型",
+      description:
+        "添加只对你自己可用的模型。可以选用内置厂商，也可以自定义接口地址、API Key 和模型名称；保存后可直接在聊天框的模型选择器中切换。这些模型只有你能看到和使用。",
+      add: "添加我的模型",
+      signInRequired: "登录后即可添加自己的模型。",
+      delete: "删除",
+      deleteConfirm:
+        "删除后无法恢复，正在使用该模型的对话需要重新选择模型。确定删除吗？",
+      deleted: "模型已删除",
+    },
     sections: {
       models: "模型",
       account: "账号",
       appearance: "外观",
       channels: "渠道",
-      openPlatform: "开放平台",
+      openPlatform: "外部系统服务",
       memory: "记忆",
       subagents: "子智能体",
       notification: "通知",
@@ -2669,9 +2684,9 @@ export const zhCN: Translations = {
       emptyButton: "创建你的第一个技能",
       adminRequired: "需要管理员权限才能管理 Agent Skill。",
       installAdminRequired: "需要管理员权限才能安装 Agent Skill。",
-      installFromFile: "安装 .skill",
+      installFromFile: "安装技能包",
       installingArchive: "正在安装…",
-      invalidArchive: "请选择扩展名为 .skill 的文件。",
+      invalidArchive: "请选择扩展名为 .skill 或 .zip 的技能包。",
       archiveTooLarge: "技能包大小不能超过 100 MiB。",
       installFailed: "安装技能包失败。",
       installAlreadyExists: "这个技能已经存在",
@@ -2685,6 +2700,74 @@ export const zhCN: Translations = {
       deleteFailed: "删除技能失败，请重试。",
       deleteNotFound: "这个技能已不存在，请刷新技能列表。",
       toggleAdminRequired: "内置技能由管理员统一启停，请联系管理员。",
+      publishToTeam: "发布到团队共享",
+      republishToTeam: "重新发布",
+      unpublishSkill: "取消发布",
+      publishTitle: "发布到团队共享？",
+      publishDescription:
+        "「{name}」会复制一份给所有用户使用，出现在他们的「内置技能」里，只读。之后你对自己副本的修改不会自动同步，需要重新发布。",
+      publishOverwriteTitle: "重新发布到团队共享？",
+      publishOverwriteDescription:
+        "团队当前使用的「{name}」会被这次发布的版本替换，所有用户下次加载技能时看到的就是新版本。",
+      publishSuccess: "已把「{name}」发布到团队共享。",
+      publishFailed: "发布技能失败，请重试。",
+      publishAlreadyExists:
+        "同名技能已经在团队共享里，要更新请用「重新发布」。",
+      unpublishTitle: "取消发布「{name}」？",
+      unpublishDescription:
+        "所有用户都会看不到这个技能，正在使用它的任务不受影响。你自己的副本会保留。",
+      unpublishSuccess: "已取消发布「{name}」。",
+      unpublishFailed: "取消发布失败，请重试。",
+      publishedBadge: "已发布",
+      requestTeamPublish: "申请团队共享",
+      requestTeamPublishTitle: "申请把「{name}」共享给团队？",
+      requestTeamPublishDescription:
+        "技能会以当前内容快照提交给管理员审核，通过后所有用户都能在「内置技能」里看到并使用它。提交后你继续修改自己的副本不会影响这次申请。",
+      requestSubmitted: "已提交「{name}」的共享申请，等待管理员审核。",
+      requestAlreadyPending: "这个技能已经在审核中，等管理员处理后再修改申请。",
+      requestSubmitFailed: "提交共享申请失败，请重试。",
+      requestLimitReached:
+        "待审申请太多或今天提交次数已用完，请等管理员处理后再试。",
+      withdrawSubmission: "撤回申请",
+      withdrawSubmissionTitle: "撤回「{name}」的共享申请？",
+      withdrawSubmissionDescription:
+        "申请和提交时的快照都会被删除。你的技能本身不受影响，之后可以重新申请。",
+      withdrawSuccess: "已撤回「{name}」的共享申请。",
+      withdrawFailed: "撤回申请失败，请重试。",
+      submissionPendingBadge: "审核中",
+      submissionRejectedBadge: "已驳回",
+      submissionRejectionReason: "驳回原因：{reason}",
+      resubmitForReview: "重新申请",
+      reviewTab: "待审",
+      reviewTitle: "待审核的共享申请",
+      reviewHint:
+        "通过后技能会以提交时的快照进入团队共享，所有用户可见；驳回会删除快照并把原因回给提交人。",
+      reviewEmpty: "没有待审核的申请",
+      reviewEmptyDescription:
+        "用户在自己的技能里点「申请团队共享」后，申请会出现在这里。",
+      reviewSubmittedBy: "提交人",
+      reviewNote: "提交说明",
+      reviewScan: "扫描结果",
+      reviewScanBlockers: "{count} 项阻断",
+      reviewScanErrors: "{count} 项错误",
+      reviewScanWarnings: "{count} 项提醒",
+      reviewScanClean: "无风险项",
+      reviewNotScanned: "尚未扫描",
+      approveSubmission: "通过并发布",
+      approveSubmissionTitle: "通过「{name}」并发布到团队共享？",
+      approveSubmissionDescription:
+        "发布的是提交时的快照，不是提交人现在的副本。所有用户下次加载技能时就能看到它。",
+      approveOverwrite: "覆盖已发布的同名团队技能",
+      approveSuccess: "已通过并发布「{name}」。",
+      approveFailed: "通过申请失败，请重试。",
+      rejectSubmission: "驳回",
+      rejectSubmissionTitle: "驳回「{name}」的共享申请？",
+      rejectSubmissionDescription:
+        "提交时会留下的说明会随申请一起清除，提交人能在自己的技能里看到驳回原因。",
+      rejectReasonLabel: "驳回原因",
+      rejectReasonPlaceholder: "说明需要调整什么，提交人会看到这段文字",
+      rejectSuccess: "已驳回「{name}」的共享申请。",
+      rejectFailed: "驳回申请失败，请重试。",
     },
     notification: {
       title: "通知",
@@ -2794,9 +2877,9 @@ export const zhCN: Translations = {
     },
   },
   openPlatform: {
-    title: "开放平台",
+    title: "外部系统服务",
     description:
-      "为各个开放平台配置你自己的 Token。凭证只属于当前账号，智能体调用对应平台时用的是你填的这一份，其他账号既看不到也用不了。",
+      "为各个外部系统配置你自己的 Token。凭证只属于当前账号，智能体调用对应系统时用的是你填的这一份，其他账号既看不到也用不了。",
     add: "添加平台",
     addTitle: "添加平台",
     editTitle: "编辑平台",
@@ -2827,7 +2910,7 @@ export const zhCN: Translations = {
     removeConfirm:
       "确定删除这个平台？删除后智能体无法再用你配置的 Token 调用它。",
     required: "请填写平台名称、平台标识和 Token。",
-    empty: "还没有配置任何开放平台。",
+    empty: "还没有配置任何外部系统。",
     emptyPms:
       "如果要用 PMS 工具，请添加一个平台标识为 pms 的条目，填入你自己的 Token。",
     loadFailed: "加载失败，请稍后重试。",
@@ -2836,10 +2919,11 @@ export const zhCN: Translations = {
   },
   admin: {
     title: "管理后台",
-    description: "在这里管理账号、token 额度与额度申请。",
+    description: "在这里管理账号、token 额度、额度申请与共享模型。",
     adminOnly: "该页面仅管理员可见。",
     navUsers: "用户管理",
     navRequests: "额度申请管理",
+    navModels: "模型管理",
     backToPlatform: "返回智能体平台",
     usersDescription: "管理账号、角色与 token 额度。",
     requestsDescription: "审批用户提交的额度申请，批准后立即生效。",

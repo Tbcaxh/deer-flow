@@ -2,6 +2,7 @@
 
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/core/i18n/hooks";
+import { normalizeBaseURL } from "@/core/models/management";
 import type {
   ManagedModelProvider,
   ModelConnection,
@@ -30,7 +31,10 @@ export function ModelConnectionFields({
     provider?.requires_api_key ?? value.provider !== "openai-compatible";
   const clearKey = allowClearKey && canKeepKey && value.api_key === "";
   return (
-    <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+    // One column on purpose: the endpoint's hint sits under its input, and a
+    // two-column row would leave the provider select stranded next to a taller
+    // cell. Stacking keeps the form readable at every width.
+    <div className="grid min-w-0 gap-3">
       <label className="grid min-w-0 gap-1 text-sm">
         {text.provider}
         <select
@@ -55,24 +59,33 @@ export function ModelConnectionFields({
         </select>
       </label>
       {provider?.custom_endpoint && (
-        <label className="grid min-w-0 gap-1 text-sm">
-          {text.endpoint}
-          <Input
-            type="url"
-            required
-            value={value.base_url ?? ""}
-            onChange={(event) =>
-              onChange({
-                provider: value.provider,
-                base_url: event.target.value,
-              })
-            }
-          />
-        </label>
+        <div className="grid min-w-0 gap-1">
+          <label className="grid min-w-0 gap-1 text-sm">
+            {text.endpoint}
+            <Input
+              type="url"
+              required
+              value={value.base_url ?? ""}
+              onChange={(event) =>
+                onChange({
+                  provider: value.provider,
+                  base_url: event.target.value,
+                })
+              }
+              onBlur={(event) => {
+                const normalized = normalizeBaseURL(event.target.value);
+                if (normalized !== event.target.value)
+                  onChange({ provider: value.provider, base_url: normalized });
+              }}
+            />
+          </label>
+          {/* Outside the label on purpose: it must not join the field's name. */}
+          <span className="text-muted-foreground text-xs">
+            {text.endpointHint}
+          </span>
+        </div>
       )}
-      <label
-        className={`grid min-w-0 gap-1 text-sm ${provider?.custom_endpoint ? "sm:col-span-2" : ""}`}
-      >
+      <label className="grid min-w-0 gap-1 text-sm">
         {text.apiKey}
         <Input
           type="password"
@@ -93,7 +106,7 @@ export function ModelConnectionFields({
         />
       </label>
       {allowClearKey && canKeepKey && (
-        <label className="flex items-center gap-2 sm:col-span-2">
+        <label className="flex items-center gap-2">
           <input
             type="checkbox"
             checked={clearKey}

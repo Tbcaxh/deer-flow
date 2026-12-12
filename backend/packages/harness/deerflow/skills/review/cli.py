@@ -10,11 +10,12 @@ from typing import Any
 from deerflow.skills.review.analyzer import analyze_skill_package
 from deerflow.skills.review.models import DEFAULT_PACKAGE_LIMITS, SEVERITY_RANK, PackageLimits, stable_json_dumps
 from deerflow.skills.review.readers import ArchivePackageReader, LocalDirectoryReader
+from deerflow.skills.types import is_skill_archive_name
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze a skill package without executing it.")
-    parser.add_argument("target", help="Skill directory or .skill archive to review")
+    parser.add_argument("target", help="Skill directory or .skill/.zip archive to review")
     parser.add_argument("--profile", choices=["deerflow", "agentskills"], default="deerflow")
     parser.add_argument("--format", choices=["json", "text"], default="json")
     parser.add_argument(
@@ -35,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
 
     limits = PackageLimits(args.max_files, args.max_file_bytes, args.max_total_bytes)
     target = Path(args.target)
-    reader = ArchivePackageReader(target, limits=limits) if target.suffix == ".skill" else LocalDirectoryReader(target, limits=limits)
+    reader = ArchivePackageReader(target, limits=limits) if is_skill_archive_name(target) else LocalDirectoryReader(target, limits=limits)
     facts = analyze_skill_package(reader.read(), profile=args.profile)
 
     if args.format == "json":

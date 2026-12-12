@@ -1421,6 +1421,35 @@ def get_agent_runs(request: Request):
     return host.bind(request) if host is not None else None
 
 
+def merge_personal_models_for_request(request: Request | None, config: AppConfig) -> AppConfig:
+    """``config`` plus the signed-in caller's own model profiles.
+
+    A personal model lives in one account's encrypted catalog, so it can only be
+    added to a *request-scoped* snapshot: ``get_config()`` is a process-wide cache
+    and merging there would hand one account's provider and key to every other
+    run. Routes that already hold a config (including a test's dependency
+    override) pass it in rather than re-reading the process cache.
+
+    A broken personal catalog degrades to the shared models: chat must keep
+    working, and the management endpoint reports the storage failure itself.
+    """
+    user = getattr(getattr(request, "state", None), "user", None)
+    if user is None:
+        return config
+    from deerflow.config.personal_models import merge_personal_models
+
+    try:
+        return merge_personal_models(config, str(user.id))
+    except Exception:
+        logger.warning("Could not merge personal models into this request's config", exc_info=True)
+        return config
+
+
+def get_effective_config(request: Request) -> AppConfig:
+    """The live config snapshot with the caller's own models merged in."""
+    return merge_personal_models_for_request(request, get_config())
+
+
 def get_run_context(request: Request) -> RunContext:
     """Build a :class:`RunContext` from ``app.state`` singletons.
 
@@ -1438,6 +1467,7 @@ def get_run_context(request: Request) -> RunContext:
     agent_runs = get_agent_runs(request)
     checkpointer = get_checkpointer(request)
     scheduled_task_service = getattr(request.app.state, "scheduled_task_service", None)
+    app_config = get_effective_config(request)
     return RunContext(
         agent_runs=agent_runs,
         checkpointer=checkpointer,
@@ -1449,7 +1479,7 @@ def get_run_context(request: Request) -> RunContext:
         thread_store=get_thread_store(request),
         mcp_task_repo=getattr(request.app.state, "mcp_task_repo", None),
         approval_store=getattr(request.app.state, "approval_store", None),
-        app_config=get_config(),
+        app_config=app_config,
         extensions=getattr(request.app.state, "extensions", None),
         on_run_admitted=_run_admission_hook(checkpointer=checkpointer),
         on_run_completed=_run_completion_hook(

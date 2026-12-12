@@ -2,7 +2,7 @@ import { fetch } from "@/core/api/fetcher";
 import { getBackendBaseURL } from "@/core/config";
 
 import { isErrorDetailRecord, readSkillErrorDetail } from "./error-detail";
-import type { Skill, SkillLoadDiagnostic } from "./type";
+import type { Skill, SkillLoadDiagnostic, SkillSubmission } from "./type";
 
 // Keep this in lockstep with `_MAX_SKILL_ARCHIVE_UPLOAD_BYTES` in
 // `backend/app/gateway/routers/skills.py`; nginx and Ingress allow 101 MiB so
@@ -182,11 +182,155 @@ export async function deleteSkill(skillName: string): Promise<void> {
   }
 }
 
+export interface PublishSkillResponse {
+  success: boolean;
+  skill_name: string;
+  published_by: string | null;
+  published_at: string | null;
+  overwritten: boolean;
+}
+
+export async function publishSkill(
+  skillName: string,
+  options: { overwrite?: boolean } = {},
+): Promise<PublishSkillResponse> {
+  // Publishing snapshots the caller's own custom skill into the team set, so
+  // only an administrator can call it and only their own copy is a source.
+  const response = await fetch(
+    `${getBackendBaseURL()}/api/skills/${encodeURIComponent(skillName)}/publish`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ overwrite: options.overwrite ?? false }),
+    },
+  );
+  if (!response.ok) {
+    const detail = await readErrorDetail(response);
+    throw new SkillRequestError(response.status, detail.message, detail);
+  }
+  return response.json();
+}
+
+export async function unpublishSkill(skillName: string): Promise<void> {
+  const response = await fetch(
+    `${getBackendBaseURL()}/api/skills/${encodeURIComponent(skillName)}/publish`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) {
+    const detail = await readErrorDetail(response);
+    throw new SkillRequestError(response.status, detail.message, detail);
+  }
+}
+
+/**
+ * Ask for one of the caller's own custom skills to be shared with the team.
+ * This changes nothing for any user until an administrator approves it, and an
+ * administrator's own submission is approved immediately by the backend.
+ */
+export async function submitSkillForReview(
+  skillName: string,
+  note?: string,
+): Promise<SkillSubmission> {
+  const trimmedNote = note?.trim() ?? "";
+  const response = await fetch(
+    `${getBackendBaseURL()}/api/skills/${encodeURIComponent(skillName)}/submissions`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // An empty note means "no message", not an empty string the reviewer has
+      // to interpret.
+      body: JSON.stringify({
+        note: trimmedNote.length > 0 ? trimmedNote : null,
+      }),
+    },
+  );
+  if (!response.ok) {
+    const detail = await readErrorDetail(response);
+    throw new SkillRequestError(response.status, detail.message, detail);
+  }
+  return response.json();
+}
+
+export async function loadSkillSubmissions(
+  signal?: AbortSignal,
+): Promise<SkillSubmission[]> {
+  // An administrator receives the whole queue; everyone else receives only
+  // their own requests.
+  const response = await fetch(
+    `${getBackendBaseURL()}/api/skills/submissions`,
+    {
+      signal,
+      cache: "no-store",
+    },
+  );
+  if (!response.ok) {
+    const detail = await readErrorDetail(response);
+    throw new SkillRequestError(response.status, detail.message, detail);
+  }
+  const data = (await response.json()) as { submissions: SkillSubmission[] };
+  return data.submissions ?? [];
+}
+
+export async function approveSkillSubmission(
+  submissionId: string,
+  options: { overwrite?: boolean; note?: string } = {},
+): Promise<SkillSubmission> {
+  const response = await fetch(
+    `${getBackendBaseURL()}/api/skills/submissions/${encodeURIComponent(submissionId)}/approve`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        overwrite: options.overwrite ?? false,
+        note: options.note ?? null,
+      }),
+    },
+  );
+  if (!response.ok) {
+    const detail = await readErrorDetail(response);
+    throw new SkillRequestError(response.status, detail.message, detail);
+  }
+  return response.json();
+}
+
+export async function rejectSkillSubmission(
+  submissionId: string,
+  reason: string,
+): Promise<SkillSubmission> {
+  const response = await fetch(
+    `${getBackendBaseURL()}/api/skills/submissions/${encodeURIComponent(submissionId)}/reject`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    },
+  );
+  if (!response.ok) {
+    const detail = await readErrorDetail(response);
+    throw new SkillRequestError(response.status, detail.message, detail);
+  }
+  return response.json();
+}
+
+export async function withdrawSkillSubmission(
+  submissionId: string,
+): Promise<void> {
+  // Withdrawing a pending request and dismissing a rejection are the same
+  // call: the entry is the caller's, and the snapshot goes with it.
+  const response = await fetch(
+    `${getBackendBaseURL()}/api/skills/submissions/${encodeURIComponent(submissionId)}`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) {
+    const detail = await readErrorDetail(response);
+    throw new SkillRequestError(response.status, detail.message, detail);
+  }
+}
+
 export interface InstallSkillRequest {
   thread_id: string;
   path: string;
 }
-
 export interface InstallSkillResponse {
   success: boolean;
   skill_name: string;

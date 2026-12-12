@@ -6,11 +6,23 @@ from deerflow.constants import DEFAULT_SKILLS_CONTAINER_PATH
 
 SKILL_MD_FILE = "SKILL.md"
 
+# Skill packages are ZIP archives. ``.skill`` is the name this project exports;
+# marketplaces and source repositories hand out the same bytes as ``.zip``. The
+# suffix only selects the "is this an archive?" branch, never the reader, so
+# accepting both avoids forcing authors to rename a download before installing.
+SKILL_ARCHIVE_SUFFIXES = (".skill", ".zip")
+
+
+def is_skill_archive_name(name: str | Path) -> bool:
+    """Return whether ``name`` ends with an accepted skill-archive suffix."""
+    return Path(str(name)).suffix.casefold() in SKILL_ARCHIVE_SUFFIXES
+
 
 class SkillCategory(StrEnum):
     """Source category for a skill.
 
-    - ``PUBLIC``: built-in skill bundled with the platform, read-only.
+    - ``PUBLIC``: skill visible to every user; ``Skill.origin`` distinguishes
+      the release-bundled set from administrator-published team skills.
     - ``CUSTOM``: user-authored skill that can be edited or deleted.
     - ``INTEGRATION``: managed third-party integration skill, read-only.
     - ``LEGACY``: global custom skill from before user-isolation migration,
@@ -22,6 +34,23 @@ class SkillCategory(StrEnum):
     CUSTOM = "custom"
     INTEGRATION = "integrations"
     LEGACY = "legacy"
+
+
+class SkillOrigin(StrEnum):
+    """Where a ``PUBLIC`` skill came from.
+
+    - ``BUILTIN``: shipped with the release under ``skills/public/``.
+    - ``MANAGED``: published by an administrator from their own custom skills
+      into the data directory and shown to every user as read-only.
+
+    The two share the ``PUBLIC`` category, the enabled-state file and the
+    ``/mnt/skills/public/`` sandbox path, so a sandboxed agent cannot tell them
+    apart. Only the management surfaces report the distinction, because only
+    they can act on it (a managed skill can be unpublished, a built-in cannot).
+    """
+
+    BUILTIN = "builtin"
+    MANAGED = "managed"
 
 
 @dataclass(frozen=True)
@@ -55,6 +84,16 @@ class Skill:
     # autonomous model load (skill_context), or only on explicit /slash
     # activation. Frontmatter: ``secrets-autonomous`` (default true).
     secrets_autonomous: bool = True
+    # Public skills only: release-bundled vs administrator-published.
+    origin: SkillOrigin = SkillOrigin.BUILTIN
+    # Set for ``origin=MANAGED`` from the publication metadata beside the
+    # package. ``published_by`` is the publishing administrator's user id.
+    published_by: str | None = None
+    published_at: str | None = None
+    # Whether a team-shared package with this name exists, regardless of
+    # category. A publisher's own custom copy shadows the managed one, so this
+    # is the only way its card can report that the team already runs it.
+    published: bool = False
 
     @property
     def skill_path(self) -> str:

@@ -125,6 +125,43 @@ def _reset_skill_storage_singleton():
 
 
 @pytest.fixture(autouse=True)
+def _stub_review_model_construction(monkeypatch):
+    """Stop the installer from building a real moderation model in unit tests.
+
+    ``_scan_skill_archive_contents_or_raise`` builds one review model per package
+    so concurrent reviews do not each pay provider construction. Unit tests stub
+    ``scan_skill_content`` instead, so the construction has to be stubbed too —
+    otherwise every install test would read local credentials and build a client.
+    """
+
+    def _stub(monkeypatch):
+        from deerflow.skills import installer
+
+        async def _fake_build_review_model(**kwargs):
+            return SimpleNamespace(name="stub-review-model")
+
+        monkeypatch.setattr(installer, "build_review_model", _fake_build_review_model)
+
+    try:
+        _stub(monkeypatch)
+    except ImportError:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_skill_scan_verdict_cache(monkeypatch):
+    """Keep the real ``allow``-verdict cache out of the test process.
+
+    The cache is content-addressed and lives under the data directory, so a test
+    run would both pollute a developer's home and let one test satisfy another's
+    scan without its stub ever being called. Tests that exercise the cache opt
+    back in with ``monkeypatch.setenv`` and a ``tmp_path`` cache root.
+    """
+    monkeypatch.setenv("DEER_FLOW_SKILL_SCAN_CACHE", "0")
+
+
+@pytest.fixture(autouse=True)
 def _reset_frozen_checkpoint_channel_mode(monkeypatch):
     """Reset the process-global frozen checkpoint channel mode between tests.
 

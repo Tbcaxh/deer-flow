@@ -81,6 +81,29 @@ class SkillStorage(ABC):
     def __init__(self, container_path: str = DEFAULT_SKILLS_CONTAINER_PATH) -> None:
         self._container_root = container_path
 
+    def managed_skills_root_path(self) -> Path | None:
+        """Root of administrator-published team skills, or ``None`` if unsupported.
+
+        A backend that cannot expose a shared, writable team tier returns
+        ``None`` and simply omits managed skills from its catalog. The local
+        backend answers with the data-directory root
+        (``{base_dir}/skills/managed``), never the release tree.
+        """
+        return None
+
+    def _load_managed_skills(self) -> list[Skill]:
+        """Administrator-published packages, surfaced as ``PUBLIC``/``MANAGED``.
+
+        Backends without a team tier contribute nothing here; catalog assembly
+        therefore stays identical to the public-only behaviour they had before
+        this tier existed.
+        """
+        return []
+
+    def _published_skill_names(self) -> set[str]:
+        """Names that currently have a team-shared package, for ``Skill.published``."""
+        return set()
+
     def load_custom_skill_diagnostics(self) -> list[SkillLoadDiagnostic]:
         """No diagnostics unless storage explicitly establishes caller ownership."""
         return []
@@ -379,6 +402,12 @@ class SkillStorage(ABC):
         from deerflow.skills.parser import parse_skill_file
 
         skills_by_name: dict[str, Skill] = {}
+        # Administrator-published team skills are seeded first so the normal
+        # precedence order below still decides name collisions: a release
+        # built-in wins over a published copy, and a user's own custom skill
+        # (which legitimately shadows a public name) wins over both.
+        for skill in self._load_managed_skills():
+            skills_by_name[skill.name] = skill
         for category, category_root, md_path in self._iter_skill_files():
             skill = parse_skill_file(
                 md_path,
@@ -389,6 +418,13 @@ class SkillStorage(ABC):
                 skills_by_name[skill.name] = skill
 
         skills = list(skills_by_name.values())
+        # Mark which names the team already runs. Done here, once, because the
+        # managed copy of a name the caller also owns is shadowed out of the
+        # catalog above: a filesystem probe per request is the only place the
+        # answer still exists.
+        published_names = self._published_skill_names()
+        if published_names:
+            skills = [dataclasses.replace(skill, published=skill.name in published_names) for skill in skills]
 
         # Merge enabled state from extensions config (re-read every call so
         # changes made by another process are picked up immediately).

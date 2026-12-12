@@ -122,6 +122,12 @@ _HIDDEN_SENSITIVE_FILES = {
     "config",
 }
 _PLACEHOLDER_VALUES = {"", "x", "xx", "xxx", "xxxx", "changeme", "change-me", "example", "placeholder", "test", "dummy", "your-key", "<your-key>"}
+# Documentation masks the middle of a credential with a filler run
+# (`sk-live-xxxx`, `token=abc***`, `password...`, `sk-<redacted>`). A real key is
+# generated, so it does not contain four identical letters or three identical
+# punctuation marks in a row; treating those as placeholders keeps a skill that
+# *teaches* key hygiene from being blocked by its own example.
+_PLACEHOLDER_MASK_RE = re.compile(r"x{4,}|\*{3,}|\.{3,}|…|redact", re.IGNORECASE)
 # `name[:=]value` sweep for line-oriented text (config, shell, YAML, Markdown). Python is
 # analyzed from its AST instead, because a regex cannot tell an annotation from a value.
 # The key may be quoted, so that JSON (`{"api_key": "..."}`) reads the same as the YAML,
@@ -407,13 +413,18 @@ def _scan_text_file(rel_path: str, text: str) -> list[SecurityFinding]:
     return findings
 
 
-def contains_sensitive_package_content(rel_path: str, text: str) -> bool:
-    """Keep newly reviewed package data with recognizable secrets local."""
+def sensitive_package_content_finding(rel_path: str, text: str) -> SecurityFinding | None:
+    """Return the first secret-like finding that keeps this text away from the model.
+
+    The caller reports the rule and line, so a package author can fix the one
+    span that matched instead of guessing which file the message meant.
+    """
     if _is_hidden_sensitive_path(rel_path):
-        return True
+        return _finding("package-hidden-sensitive-file", file=rel_path, evidence=rel_path)
     text = text.removeprefix("\ufeff")
     tree = _parse_python(text) if len(text) <= _MAX_INFERRED_PYTHON_CHARS else None
-    return bool(_scan_secrets(rel_path, text, tree, named_python=False))
+    findings = _scan_secrets(rel_path, text, tree, named_python=False)
+    return findings[0] if findings else None
 
 
 def _scan_secrets(rel_path: str, text: str, python_tree: ast.Module | None, *, named_python: bool) -> list[SecurityFinding]:
@@ -1582,7 +1593,9 @@ def _looks_like_placeholder(value: str) -> bool:
     normalized = value.strip().strip("\"'").lower()
     if normalized in _PLACEHOLDER_VALUES:
         return True
-    return normalized.startswith("<") or normalized.startswith("${") or "your" in normalized or "example" in normalized
+    if normalized.startswith("<") or normalized.startswith("${") or "your" in normalized or "example" in normalized:
+        return True
+    return bool(_PLACEHOLDER_MASK_RE.search(normalized))
 
 
 def _http_host(url: str) -> str | None:

@@ -424,6 +424,13 @@ def authorize_model_use(user: User, model_name: str | None, *, is_internal: bool
         if not app_config.models:
             return  # The caller's existing no-model handling remains authoritative.
         model_name = app_config.models[0].name
+    # A personal model belongs to the caller, so ownership is the authorization:
+    # the shared allowlist governs the shared catalog, and a provider has never
+    # heard of a name another account invented.
+    from deerflow.config.personal_models import is_personal_model_name
+
+    if is_personal_model_name(getattr(user, "id", None), model_name):
+        return
     detail = f"Model '{model_name}' is not available for your role"
     try:
         provider, principal = resolve_model_authorization(user, is_internal=is_internal)

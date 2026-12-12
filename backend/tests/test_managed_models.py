@@ -115,6 +115,32 @@ def test_endpoint_validation(url):
         ManagedModel(name="test", model="test", base_url=url)
 
 
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        # The whole endpoint pasted from a console is a base URL plus a path the
+        # client appends itself; keeping it would request it twice.
+        ("https://newapi.example.com:13001/v1/chat/completions", "https://newapi.example.com:13001/v1"),
+        ("https://example.com/v1/chat/completions/", "https://example.com/v1"),
+        ("https://example.com/v1/Chat/Completions", "https://example.com/v1"),
+        ("https://example.com/v1/completions", "https://example.com/v1"),
+        ("https://example.com/v1/", "https://example.com/v1"),
+        ("https://example.com/v1", "https://example.com/v1"),
+        # A path segment that merely contains the word is left alone.
+        ("https://example.com/completions-proxy/v1", "https://example.com/completions-proxy/v1"),
+    ],
+)
+def test_endpoint_normalizes_a_pasted_completion_path(url, expected):
+    assert ManagedModel(name="test", model="test", base_url=url).base_url == expected
+
+
+def test_legacy_catalog_records_load_normalized():
+    """A record saved before normalization must chat correctly without an edit."""
+    saved = ManagedModel.model_validate({"name": "old", "model": "m", "base_url": "https://example.com/v1/chat/completions"})
+    assert saved.base_url == "https://example.com/v1"
+    assert saved.runtime_config().base_url == "https://example.com/v1"
+
+
 @pytest.mark.asyncio
 async def test_save_model_drains_started_persistence_across_cancellation(monkeypatch):
     from app.gateway.routers import managed_models as router
@@ -285,6 +311,7 @@ async def test_yaml_name_reserved_and_pat_denied(store, monkeypatch):
 async def test_connection_probe_is_bounded_redacted_and_does_not_save(store, monkeypatch, mode, expected):
     from langchain_core.messages import AIMessageChunk
 
+    from app.gateway import model_probe
     from app.gateway.routers import managed_models as router
 
     captured = {}
@@ -307,7 +334,10 @@ async def test_connection_probe_is_bounded_redacted_and_does_not_save(store, mon
         assert kwargs["app_config"].models[0].use == "langchain_openai:ChatOpenAI"
         return FakeModel(**kwargs["model_overrides"])
 
-    monkeypatch.setattr(router, "create_chat_model", fake_factory)
+    # The probe lives in one shared module now, so the factory it builds is
+    # patched there: both the shared and the personal catalog test a draft
+    # through the same construction path.
+    monkeypatch.setattr(model_probe, "create_chat_model", fake_factory)
     request = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="admin")))
     result = await router.test_model(request, router.SaveModelRequest(config=profile()))
     assert result["message"] == expected

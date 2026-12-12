@@ -263,6 +263,7 @@ export interface Translations {
     };
     integrationSkills: string;
     sharedSkills: string;
+    teamSkills: string;
     title: string;
     description: string;
     plugins: string;
@@ -488,6 +489,7 @@ export interface Translations {
     noModels: string;
     favoriteModel: (displayName: string, name: string) => string;
     sessionOnly: string;
+    configure: string;
   };
 
   // Citations
@@ -1996,6 +1998,7 @@ export interface Translations {
       tool_call_missing: string;
       connection_failed: string;
       customProvider: string;
+      endpointHint: string;
       apiKey: string;
       advanced: string;
       providerDefault: string;
@@ -2007,6 +2010,19 @@ export interface Translations {
       revisionConflict: string;
       keyOrCapabilities: string;
       invalidModel: string;
+    };
+    /**
+     * The signed-in account's own catalog. Framing only: the editor reuses
+     * `settings.models` word for word, so a new field there needs no entry here.
+     */
+    personalModels: {
+      title: string;
+      description: string;
+      add: string;
+      signInRequired: string;
+      delete: string;
+      deleteConfirm: string;
+      deleted: string;
     };
     sections: {
       models: string;
@@ -2344,6 +2360,63 @@ export interface Translations {
       deleteFailed: string;
       deleteNotFound: string;
       toggleAdminRequired: string;
+      publishToTeam: string;
+      republishToTeam: string;
+      unpublishSkill: string;
+      publishTitle: string;
+      publishDescription: string;
+      publishOverwriteTitle: string;
+      publishOverwriteDescription: string;
+      publishSuccess: string;
+      publishFailed: string;
+      publishAlreadyExists: string;
+      unpublishTitle: string;
+      unpublishDescription: string;
+      unpublishSuccess: string;
+      unpublishFailed: string;
+      publishedBadge: string;
+      requestTeamPublish: string;
+      requestTeamPublishTitle: string;
+      requestTeamPublishDescription: string;
+      requestSubmitted: string;
+      requestAlreadyPending: string;
+      requestSubmitFailed: string;
+      requestLimitReached: string;
+      withdrawSubmission: string;
+      withdrawSubmissionTitle: string;
+      withdrawSubmissionDescription: string;
+      withdrawSuccess: string;
+      withdrawFailed: string;
+      submissionPendingBadge: string;
+      submissionRejectedBadge: string;
+      submissionRejectionReason: string;
+      resubmitForReview: string;
+      reviewTab: string;
+      reviewTitle: string;
+      reviewHint: string;
+      reviewEmpty: string;
+      reviewEmptyDescription: string;
+      reviewSubmittedBy: string;
+      reviewNote: string;
+      reviewScan: string;
+      reviewScanBlockers: string;
+      reviewScanErrors: string;
+      reviewScanWarnings: string;
+      reviewScanClean: string;
+      reviewNotScanned: string;
+      approveSubmission: string;
+      approveSubmissionTitle: string;
+      approveSubmissionDescription: string;
+      approveOverwrite: string;
+      approveSuccess: string;
+      approveFailed: string;
+      rejectSubmission: string;
+      rejectSubmissionTitle: string;
+      rejectSubmissionDescription: string;
+      rejectReasonLabel: string;
+      rejectReasonPlaceholder: string;
+      rejectSuccess: string;
+      rejectFailed: string;
     };
     notification: {
       title: string;
@@ -2487,6 +2560,7 @@ export interface Translations {
     adminOnly: string;
     navUsers: string;
     navRequests: string;
+    navModels: string;
     backToPlatform: string;
     usersDescription: string;
     requestsDescription: string;

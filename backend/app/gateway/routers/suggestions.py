@@ -6,7 +6,11 @@ from pydantic import BaseModel, Field
 
 import deerflow.utils.llm_text as llm_text
 from app.gateway.authz import _is_internal_caller, authorize_model_use, require_permission
-from app.gateway.deps import get_config, get_current_user_from_request
+from app.gateway.deps import (
+    get_config,
+    get_current_user_from_request,
+    merge_personal_models_for_request,
+)
 from deerflow.config.app_config import AppConfig
 from deerflow.config.suggestions_config import DEFAULT_MAX_SUGGESTIONS, MAX_SUGGESTIONS_LIMIT
 from deerflow.utils.oneshot_llm import run_oneshot_llm
@@ -101,6 +105,11 @@ async def generate_suggestions(
     request: Request,
     config: AppConfig = Depends(get_config),
 ) -> SuggestionsResponse:
+    # Resolve against the caller's effective snapshot: a model they added to
+    # their own catalog must be offered to the one-shot call by name, exactly as
+    # the picker showed it. Kept off the event loop because the merge stats the
+    # personal catalog.
+    config = await asyncio.to_thread(merge_personal_models_for_request, request, config)
     if not config.suggestions.enabled:
         return SuggestionsResponse(suggestions=[])
     if not body.messages:

@@ -14,6 +14,7 @@ import {
   type QuotaRequest,
   type QuotaStatus,
 } from "@/core/quota/api";
+import { formatDate } from "@/core/utils/datetime";
 
 /**
  * The account's own allowance, with the ask-for-more path.
@@ -117,7 +118,7 @@ export function QuotaAllowanceCard() {
             <p className="text-muted-foreground">
               {text.resetsOn.replace(
                 "{date}",
-                new Date(status.resets_at).toLocaleDateString(locale),
+                formatDate(status.resets_at, locale),
               )}
             </p>
           )}
@@ -172,7 +173,7 @@ export function QuotaAllowanceCard() {
                       </span>
                     )}
                     <span className="text-muted-foreground ml-auto tabular-nums">
-                      {new Date(item.created_at).toLocaleDateString(locale)}
+                      {formatDate(item.created_at, locale)}
                     </span>
                   </div>
                   {item.decided_at && (
@@ -181,7 +182,7 @@ export function QuotaAllowanceCard() {
                         `${text.granted} ${item.granted_tokens.toLocaleString(locale)} · `}
                       {text.decidedOn.replace(
                         "{date}",
-                        new Date(item.decided_at).toLocaleDateString(locale),
+                        formatDate(item.decided_at, locale),
                       )}
                     </p>
                   )}

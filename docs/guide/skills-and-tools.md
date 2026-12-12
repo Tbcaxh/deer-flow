@@ -39,7 +39,7 @@ Open **Capability Center** from the workspace sidebar to manage **Plugins**
 (MCP servers and Lark/Feishu integration) and **Skills**. Both catalogs support
 search; skill cards show concise descriptions with full descriptions in a detail
 view. Built-in and user-created/imported skills are listed separately. The
-Community tab supports importing `.skill` archives into My skills.
+Community tab supports importing `.skill` or `.zip` archives into My skills.
 General preferences remain in Settings.
 
 Failed skill requests retain their HTTP error status and a readable fallback
@@ -463,9 +463,11 @@ Shell terminology in a reference document can go to the model for contextual rev
 For inferred Python, the sensitive-read and network rule requires evidence of a file read and an outbound network operation. Configuration values can contain a path and a help URL without triggering this rule.
 For text over 131,072 characters without a Python filename or shebang, it reports a Python analysis limit and continues the other checks.
 During archive installation, NUL-free UTF-8 files outside the usual script and prompt paths go to the configured review model and require an explicit `allow`.
-The installer rejects additional files containing recognized credentials or sensitive configuration before sending their contents to the model.
+The installer rejects additional files containing recognized credentials or sensitive configuration before sending their contents to the model. The rejection names the file, line and rule that matched, so the fix is one edit rather than a search through the package. Masked examples are not credentials: a value with a filler run (`sk-live-xxxx`, `token=abc***`, `password...`) or a documentation placeholder reads as a placeholder, which keeps a skill that teaches key hygiene from tripping on its own sample.
 Before the first model call, the installer checks that each additional text file is at most 128 KiB and that the package contains at most 32 of these files totaling at most 1 MiB. Exceeding any limit stops installation.
 These model-review safeguards also apply when `skill_scan.enabled` is false.
+
+Every reviewed file is one model round trip, and a large package can hold a hundred of them, so three things keep installation inside the reverse proxy's read timeout. The installer builds the moderation model once per package instead of once per file, and reviews run concurrently under a fixed window (`DEER_FLOW_SKILL_SCAN_CONCURRENCY`, default `6`, clamped to 1–16); raising it trades provider rate limits for wall-clock time, and a rate-limit error is still a refusal, so raise it only when the gateway owns the quota. An `allow` verdict is then cached by content under `{data dir}/skill-scan-cache/`, keyed on the content, the executable flag, the deterministic findings and the moderation model, so re-installing an unchanged package skips the model entirely. `warn` and `block` verdicts are never cached: replaying a refusal would hide a later fix. Set `DEER_FLOW_SKILL_SCAN_CACHE=off` to disable reuse.
 
 SkillScan warns about remote downloads piped into common shells, including `env` launchers, sudo, interpreter paths, and shell line continuations. It distinguishes environment dumps from `env` commands, including assignments and GNU split-string escapes. Shell parsing and split expansion are bounded; reaching a limit preserves critical findings already detected. Pipes to non-shell tools such as `jq` and `tee` do not trigger this warning.
 
@@ -595,7 +597,9 @@ news rather than the general web: date filters cannot extend the provider's
 
 ## Installing Custom Skills
 
-Any signed-in user can install a `.skill` archive into their own custom skills: **Capability Center → Skills → Install .skill**, or the **Install** action on a `.skill` artifact a run produced. The archive is read from that user's own thread storage and the skill is written to that same user's tree, so installation never crosses accounts; the deterministic SkillScan and review-model checks still gate the content. Installing a skill whose frontmatter `name` already exists in the caller's tree returns `409`, which the UI reports as "this skill already exists" instead of a generic failure.
+Any signed-in user can install a skill archive into their own custom skills: **Capability Center → Skills → Install skill package**, or the **Install** action on a `.skill` artifact a run produced. `.skill` and `.zip` are accepted interchangeably — both are the same ZIP container, `.skill` is what export produces, and `.zip` is what community marketplaces and source repositories hand out — so a downloaded package installs without renaming. The archive is read from that user's own thread storage and the skill is written to that same user's tree, so installation never crosses accounts; the deterministic SkillScan and review-model checks still gate the content. Installing a skill whose frontmatter `name` already exists in the caller's tree returns `409`, which the UI reports as "this skill already exists" instead of a generic failure.
+
+A marketplace archive may place a `README.md`, a `LICENSE` or a marketplace manifest beside the package directory. Installation follows the single subdirectory that owns a root `SKILL.md` in that case; if more than one candidate directory qualifies, the install fails instead of guessing which package the author meant. A `.zip` that is not a skill package at all (no `SKILL.md`) returns `400` with the same validation messages as a `.skill` archive.
 
 Editing a skill's content, viewing its history, rolling it back, exporting it and reloading the catalog stay administrator-only, because those endpoints expose raw content or rewrite the shared skill tree. Enabling and deleting are covered below.
 
@@ -607,9 +611,28 @@ Public skills are the exception. Their enabled state lives in the deployment-wid
 
 Editing a skill's content, viewing its history, rolling it back and exporting it remain administrator-only.
 
+## Sharing Skills With the Team
+
+An administrator can turn one of their own custom skills into a team-shared skill: **Capability Center → Skills → My skills → View details → Publish to team**. Publishing copies the package into `{DEER_FLOW_HOME}/skills/managed/<name>/`, and from then on every user sees it in their **Built-in** skills, read-only, labelled team-shared. **Unpublish** withdraws the shared copy; the publisher's own skill and any other user's copy of the same name are untouched.
+
+Direct publishing is a snapshot, not a link. Later edits to the publisher's copy do not reach the team until **Republish**, which replaces the version the team runs. The deterministic SkillScan runs on the package before anything is written, the release's own `skills/public/` tree is never a target, and publishing a name a built-in already owns is refused with `409` because the built-in would shadow the team copy. Team skills carry their own enabled state in the shared `extensions_config.json`, so only an administrator can toggle them.
+
+Every other signed-in user can *ask* for the same outcome. **Capability Center → Skills → My skills → View details → Request team sharing** snapshots that skill into a review queue, and the card is labelled under review until an administrator decides. Nothing changes for any user while a request waits.
+
+An approval publishes the snapshot, not the submitter's live copy: the package is copied and digested when the request is submitted, the scan runs on that copy, and approval refuses a snapshot whose bytes moved since. A rejected request returns the administrator's reason on the submitter's own card, and the submitter can request again or withdraw the request (which deletes the snapshot). Requests are capped per user to keep the queue readable, and a pending request does not reserve the skill name.
+
+Administrators review from **Capability Center → Skills → Review**: each entry shows the submitter, their note and the scan result. **Approve and publish** pushes the snapshot into the team set, with an option to replace a team skill already published under that name; **Reject** requires a reason. An administrator's own request skips the queue and is published immediately, but not the scan.
+
+Operation notes:
+
+- The published tree and the queue are data, not release content, so they survive application upgrades and are included in backups of the home directory.
+- Repositories and container images that mount `skills/` read-only are unaffected: both roots live under `DEER_FLOW_HOME`, and the sandbox still sees an approved package at `/mnt/skills/public/<name>/` through the projection.
+- Withdrawing a skill does not rewrite the enabled-state entry, which stays inert until a package with that name is published again.
+- A blocking finding never reaches the queue: the snapshot is discarded at submission and the submitter gets the findings back. A submission that was never scanned cannot be approved.
+
 ## Exporting Custom Skills
 
-Administrators can export their own custom skills from **Capability Center → Skills → My skills → View details → Export**. Review the file list and declared environment requirements, then choose **Download .skill**. The archive contains the currently saved skill, including supporting files and empty directories; disabled skills can also be exported. If the skill changes after preview, refresh the file list before downloading. Import the archive on another DeerFlow instance with **Install .skill**; existing-name conflicts and normal installation security checks still apply.
+Administrators can export their own custom skills from **Capability Center → Skills → My skills → View details → Export**. Review the file list and declared environment requirements, then choose **Download .skill**. The archive contains the currently saved skill, including supporting files and empty directories; disabled skills can also be exported. If the skill changes after preview, refresh the file list before downloading. Import the archive on another DeerFlow instance with **Install skill package**; existing-name conflicts and normal installation security checks still apply.
 
 Account settings, conversations and history outside the skill folder are excluded. Files inside the folder are preserved unchanged, including any credentials an author placed there; filename notices are advisory. Configure dependencies and credentials on the destination. Linked folders/files, hard links, unsupported executable binaries, nested `SKILL.md` files and nonportable paths cannot be exported. Export supports hosts with descriptor-relative no-follow filesystem APIs (Linux/macOS); unsupported hosts fail explicitly. Limits: 4096 ZIP entries, 64 MiB per file, 100 MiB total content/archive and 1 MiB frontmatter. YAML aliases and excessively complex declarations are not supported. Ordinary script executable semantics are preserved on POSIX import, without restoring special permissions. See [the export API contract](../../backend/docs/API.md#export-a-custom-skill).
 

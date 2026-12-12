@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from deerflow.skills import installer as installer_mod
 from deerflow.skills.installer import (
     SkillSecurityScanError,
     is_symlink_member,
@@ -157,6 +158,21 @@ class TestResolveSkillDir:
         (tmp_path / ".DS_Store").write_text("meta")
         with pytest.raises(ValueError, match="empty"):
             resolve_skill_dir_from_archive(tmp_path)
+
+    def test_marketplace_root_readme_beside_package_dir(self, tmp_path):
+        """A root README next to the package directory must not hide the package."""
+        (tmp_path / "my-skill").mkdir()
+        (tmp_path / "my-skill" / "SKILL.md").write_text("content")
+        (tmp_path / "README.md").write_text("# published from a marketplace")
+        assert resolve_skill_dir_from_archive(tmp_path) == tmp_path / "my-skill"
+
+    def test_two_package_dirs_stay_at_root(self, tmp_path):
+        """Two candidate packages are ambiguous; the caller reports it instead of guessing."""
+        for name in ("first", "second"):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "SKILL.md").write_text("content")
+        (tmp_path / "README.md").write_text("two packages")
+        assert resolve_skill_dir_from_archive(tmp_path) == tmp_path
 
 
 # ---------------------------------------------------------------------------
@@ -551,7 +567,7 @@ class TestInstallSkillFromArchive:
         skills_root.mkdir()
         calls = []
 
-        async def _scan(content, *, executable, location, app_config=None, static_findings=None):
+        async def _scan(content, *, executable, location, app_config=None, static_findings=None, **kwargs):
             calls.append({"content": content, "executable": executable, "location": location})
             return ScanResult(decision="allow", reason="ok")
 
@@ -580,7 +596,7 @@ class TestInstallSkillFromArchive:
         skills_root.mkdir()
         calls = []
 
-        async def _scan(content, *, executable, location, app_config=None, static_findings=None):
+        async def _scan(content, *, executable, location, app_config=None, static_findings=None, **kwargs):
             calls.append({"content": content, "executable": executable, "location": location})
             return ScanResult(decision="allow", reason="ok")
 
@@ -651,7 +667,7 @@ class TestInstallSkillFromArchive:
         skills_root.mkdir()
         calls = []
 
-        async def _scan(content, *, executable, location, app_config=None, static_findings=None):
+        async def _scan(content, *, executable, location, app_config=None, static_findings=None, **kwargs):
             calls.append({"executable": executable, "location": location})
             return ScanResult(decision="allow", reason="ok")
 
@@ -1079,10 +1095,34 @@ class TestInstallSkillFromArchive:
             get_or_new_skill_storage(skills_path=skills_root).install_skill_from_archive(zip_path)
 
     def test_invalid_extension(self, tmp_path):
-        bad_path = tmp_path / "bad.zip"
+        bad_path = tmp_path / "bad.txt"
         bad_path.write_text("not a skill")
-        with pytest.raises(ValueError, match=".skill"):
+        with pytest.raises(ValueError, match=r"\.skill or \.zip"):
             get_or_new_skill_storage(skills_path=tmp_path).install_skill_from_archive(bad_path)
+
+    def test_zip_extension_accepted(self, tmp_path):
+        """Marketplace .zip archives install without a rename."""
+        zip_path = tmp_path / "test-skill.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("test-skill/SKILL.md", "---\nname: test-skill\ndescription: From a marketplace\n---\n")
+        skills_root = tmp_path / "skills"
+        skills_root.mkdir()
+        result = get_or_new_skill_storage(skills_path=skills_root).install_skill_from_archive(zip_path)
+        assert result["success"] is True
+        assert result["skill_name"] == "test-skill"
+        assert (skills_root / "custom" / "test-skill" / "SKILL.md").is_file()
+
+    def test_marketplace_zip_with_root_readme(self, tmp_path):
+        zip_path = tmp_path / "published-skill.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("published-skill/SKILL.md", "---\nname: published-skill\ndescription: Packaged by a marketplace\n---\n")
+            zf.writestr("README.md", "# Marketplace page copy")
+        skills_root = tmp_path / "skills"
+        skills_root.mkdir()
+        result = get_or_new_skill_storage(skills_path=skills_root).install_skill_from_archive(zip_path)
+        assert result["skill_name"] == "published-skill"
+        # The root README stays outside the package instead of being installed as its support file.
+        assert not (skills_root / "custom" / "published-skill" / "README.md").exists()
 
     def test_bad_frontmatter(self, tmp_path):
         zip_path = tmp_path / "bad.skill"
@@ -1477,6 +1517,102 @@ def test_safe_extract_translates_optional_zstd_error(monkeypatch, tmp_path):
         safe_extract_skill_archive(_FailingZip(), dest)
 
 
+# ---------------------------------------------------------------------------
+# Per-file model review runs concurrently, under a bound
+#
+# Reviewing a package means one model round trip per file, up to
+# MAX_MODEL_FILES of them. Serial review of the ~45-file dev-expert package took
+# 659s, past the reverse proxy's 600s read timeout, so a large install could 504
+# while the Gateway kept scanning. These tests pin both halves of the fix: the
+# reviews overlap, and a failure is still reported for the same file the serial
+# review would have hit first.
+# ---------------------------------------------------------------------------
+
+
+def _build_review_package(root: Path, *, references: int) -> Path:
+    skill_dir = root / "review-skill"
+    (skill_dir / "references").mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: review-skill\ndescription: Fixture for review concurrency\n---\n\n# Body\n", encoding="utf-8")
+    for index in range(references):
+        (skill_dir / "references" / f"ref-{index:02d}.md").write_text(f"reference {index}\n", encoding="utf-8")
+    return skill_dir
+
+
+@pytest.mark.asyncio
+class TestModelReviewConcurrency:
+    async def test_reviews_overlap_under_a_fixed_bound(self, tmp_path, monkeypatch):
+        limit = installer_mod._DEFAULT_MODEL_REVIEW_CONCURRENCY
+        skill_dir = _build_review_package(tmp_path, references=limit * 2)
+        active = 0
+        peak = 0
+        reviewed: list[str] = []
+
+        async def _scan(content, *, location="SKILL.md", **kwargs):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            reviewed.append(location)
+            await asyncio.sleep(0.02)
+            active -= 1
+            return ScanResult(decision="allow", reason="ok")
+
+        monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
+
+        await installer_mod._scan_skill_archive_contents_or_raise(skill_dir, "review-skill")
+
+        assert len(reviewed) == limit * 2 + 1
+        assert peak > 1, "reviews ran one at a time, so a large package cannot finish inside the proxy timeout"
+        assert peak <= limit
+
+    async def test_concurrency_override_is_clamped(self, monkeypatch):
+        monkeypatch.setenv("DEER_FLOW_SKILL_SCAN_CONCURRENCY", "4")
+        assert installer_mod._model_review_concurrency() == 4
+        for raw, expected in (("0", 1), ("-3", 1), ("999", installer_mod._MAX_MODEL_REVIEW_CONCURRENCY), ("", installer_mod._DEFAULT_MODEL_REVIEW_CONCURRENCY), ("fast", installer_mod._DEFAULT_MODEL_REVIEW_CONCURRENCY)):
+            monkeypatch.setenv("DEER_FLOW_SKILL_SCAN_CONCURRENCY", raw)
+            assert installer_mod._model_review_concurrency() == expected
+
+    async def test_first_declared_file_failure_is_the_one_reported(self, tmp_path, monkeypatch):
+        """SKILL.md is reviewed first in declaration order; overlapping must not
+        make the reported blocker depend on which model call answers first."""
+        skill_dir = _build_review_package(tmp_path, references=5)
+        blocker = "prompt injection in the declaration"
+
+        async def _scan(content, *, location="SKILL.md", **kwargs):
+            await asyncio.sleep(0)
+            if location.endswith("SKILL.md"):
+                return ScanResult(decision="block", reason=blocker)
+            if location.endswith("ref-04.md"):
+                return ScanResult(decision="block", reason="prompt injection in a late reference")
+            return ScanResult(decision="allow", reason="ok")
+
+        monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
+
+        with pytest.raises(SkillSecurityScanError, match=blocker):
+            await installer_mod._scan_skill_archive_contents_or_raise(skill_dir, "review-skill")
+
+    async def test_cancelled_reviews_do_not_escape_as_unretrieved_exceptions(self, tmp_path, monkeypatch):
+        skill_dir = _build_review_package(tmp_path, references=installer_mod._DEFAULT_MODEL_REVIEW_CONCURRENCY * 2)
+        cancelled = 0
+
+        async def _scan(content, *, location="SKILL.md", **kwargs):
+            nonlocal cancelled
+            if location.endswith("SKILL.md"):
+                return ScanResult(decision="block", reason="blocked declaration")
+            try:
+                await asyncio.sleep(0.5)
+            except asyncio.CancelledError:
+                cancelled += 1
+                raise
+            return ScanResult(decision="allow", reason="ok")
+
+        monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
+
+        with pytest.raises(SkillSecurityScanError, match="blocked declaration"):
+            await installer_mod._scan_skill_archive_contents_or_raise(skill_dir, "review-skill")
+
+        assert cancelled > 0, "a blocked package must stop reviewing the remaining files"
+
+
 def _has_stdlib_zstd() -> bool:
     if not hasattr(zipfile, "ZIP_ZSTANDARD"):
         return False
@@ -1509,3 +1645,28 @@ def test_safe_extract_rejects_corrupt_zstd_member(tmp_path):
     with zipfile.ZipFile(zip_path) as zf:
         with pytest.raises(ValueError, match="File is not a valid ZIP archive"):
             safe_extract_skill_archive(zf, dest)
+
+
+@pytest.mark.asyncio
+async def test_package_reviews_share_one_model(tmp_path, monkeypatch):
+    """Construction is ~266ms and holds an assembly slot, so one model serves the package."""
+    skill_dir = _build_review_package(tmp_path, references=4)
+    built = []
+    seen_models = []
+
+    async def _build(**kwargs):
+        built.append(kwargs)
+        return object()
+
+    async def _scan(content, *, location="SKILL.md", review_model=None, **kwargs):
+        seen_models.append(review_model)
+        return ScanResult(decision="allow", reason="ok")
+
+    monkeypatch.setattr(installer_mod, "build_review_model", _build)
+    monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
+
+    await installer_mod._scan_skill_archive_contents_or_raise(skill_dir, "review-skill")
+
+    assert len(built) == 1
+    assert len(seen_models) == 5
+    assert len({id(model) for model in seen_models}) == 1

@@ -1,7 +1,7 @@
 "use client";
 
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { CheckIcon, StarIcon } from "lucide-react";
+import { CheckIcon, PlusIcon, StarIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   useCallback,
@@ -14,6 +14,7 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { openSettingsDialog } from "@/components/workspace/settings/settings-dialog-store";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { useI18n } from "@/core/i18n/hooks";
 import { filterModels, projectRecentModels } from "@/core/models/catalog";
@@ -31,6 +32,8 @@ export interface ModelPickerContentProps {
   models: readonly Model[];
   selectedModelName?: string;
   onModelSelect: (name: string) => void;
+  /** Closes the picker after the "configure custom models" entry takes over. */
+  onClose?: () => void;
 }
 
 type FocusedControl = {
@@ -54,6 +57,7 @@ export function ModelPickerContent({
   models,
   selectedModelName,
   onModelSelect,
+  onClose,
 }: ModelPickerContentProps) {
   const { t } = useI18n();
   const { user, isLoading } = useAuth();
@@ -366,6 +370,24 @@ export function ModelPickerContent({
               ))}
             </>
           )}
+        </div>
+        <div className="shrink-0 border-t p-1">
+          <Button
+            type="button"
+            variant="ghost"
+            className="h-8 w-full justify-start gap-2 px-2 text-xs font-normal"
+            onClick={() => {
+              // One application-wide store owns the settings dialog; this entry
+              // asks it for the Models section, which holds *this account's*
+              // private catalog. Close the picker first so the modal dialog does
+              // not open under an open popover.
+              onClose?.();
+              openSettingsDialog("models");
+            }}
+          >
+            <PlusIcon aria-hidden="true" className="size-4" />
+            {t.modelPicker.configure}
+          </Button>
         </div>
         {favorites.persistence === "memory" && user !== null ? (
           <p

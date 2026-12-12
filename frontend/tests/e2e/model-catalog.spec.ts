@@ -90,7 +90,7 @@ for (const mobile of [false, true]) {
       models.push(model);
       return route.fulfill({ json: { status: "saved", model } });
     });
-    await page.goto(`/workspace/chats/${MOCK_THREAD_ID}?settings=models`);
+    await page.goto("/admin/models");
     await page
       .getByRole("button", { name: "Fetch and add models", exact: true })
       .waitFor();

@@ -370,6 +370,44 @@ class Paths:
         """
         return self.base_dir / "integrations" / "skills"
 
+    def managed_skills_dir(self) -> Path:
+        """Team-shared skills published by an administrator.
+
+        Layout: ``{base_dir}/skills/managed/{name}/``, with publication
+        metadata beside the packages in ``{base_dir}/skills/managed/.meta/``.
+
+        This lives in the data directory, not in the repository's
+        ``skills/public/``, because published packages are tenant content:
+        the release tree is git-tracked and mounted read-only in the production
+        compose file, so it cannot absorb runtime writes. Skills found here are
+        presented as ``PUBLIC`` with ``origin="managed"`` and projected into
+        the same ``/mnt/skills/public/`` sandbox path as the built-in set.
+        """
+        return self.base_dir / "skills" / "managed"
+
+    def skill_submissions_dir(self) -> Path:
+        """Review queue for skills users ask to share with the whole team.
+
+        Layout: ``{base_dir}/skills/submissions/<id>/submission.json`` beside
+        the submitted snapshot ``{base_dir}/skills/submissions/<id>/<name>/``.
+
+        This sits next to ``managed/`` rather than inside it so a submitted
+        package is never loadable: skill discovery and the public projection
+        only walk the managed root, so a pending snapshot cannot reach a
+        sandbox before an administrator approves it.
+        """
+        return self.base_dir / "skills" / "submissions"
+
+    def skill_scan_cache_dir(self) -> Path:
+        """Content-addressed cache of ``allow`` verdicts from the model review.
+
+        Layout: ``{base_dir}/skill-scan-cache/<key[:2]>/<key>.json``. It sits
+        outside ``skills/`` so nothing that walks the skill roots (discovery,
+        sandbox projection) can mistake the cache for a package, and it holds
+        only decisions — never skill content.
+        """
+        return self.base_dir / "skill-scan-cache"
+
     @property
     def skills_view_dir(self) -> Path:
         """Global sandbox-visible skills projection: ``{base_dir}/skills_view/``."""

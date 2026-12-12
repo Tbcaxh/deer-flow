@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from deerflow.config import get_app_config
 from deerflow.config.app_config import AppConfig
+from deerflow.config.paths import get_paths
 from deerflow.models import create_chat_model
 from deerflow.runtime.user_context import get_effective_user_id
 from deerflow.skills.types import SKILL_MD_FILE
@@ -19,6 +23,18 @@ from deerflow.utils.assembly_io import run_assembly
 from deerflow.utils.llm_text import extract_response_text
 
 logger = logging.getLogger(__name__)
+
+# Bump whenever the rubric, the prompt shape or the decision parsing changes: it
+# is part of the cache key, so a new rubric re-reviews everything instead of
+# replaying verdicts the old one produced.
+_VERDICT_CACHE_VERSION = 1
+# One model round trip costs ~12s (measured over a 102-file package), which is
+# why a review verdict is cached by content. Only ``allow`` is stored: a cached
+# allow cannot be stricter than the review that produced it, while a cached warn
+# or block would freeze an exception-shaped refusal and hide a later fix.
+_CACHE_MAX_ENTRIES = 20_000
+_CACHE_PRUNE_EVERY = 256
+_cache_writes_since_prune = 0
 
 
 @dataclass(slots=True)
@@ -34,6 +50,79 @@ def _resolve_fail_closed(config: AppConfig | None) -> bool:
         return bool(getattr(config.skill_evolution, "security_fail_closed", True))
     except Exception:
         return True
+
+
+def _verdict_cache_enabled() -> bool:
+    """Cache is on unless explicitly switched off with ``DEER_FLOW_SKILL_SCAN_CACHE``."""
+    return os.environ.get("DEER_FLOW_SKILL_SCAN_CACHE", "").strip().lower() not in {"0", "off", "false", "no"}
+
+
+def _verdict_cache_key(content: str, *, executable: bool, model_name: str | None, static_findings: list[dict[str, Any]] | None) -> str:
+    """Key on everything the prompt is built from, so a hit means "same question".
+
+    The deterministic findings are part of the prompt, so they are part of the
+    key: reusing a verdict that was reached with different context would answer a
+    question the reviewer never saw.
+    """
+    digest = hashlib.sha256()
+    digest.update(f"v{_VERDICT_CACHE_VERSION}|exec={executable}|model={model_name or ''}\n".encode())
+    for finding in static_findings or []:
+        digest.update(f"{finding.get('rule_id')}|{finding.get('severity')}|{finding.get('line')}\n".encode())
+    digest.update(content.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _verdict_cache_path(key: str) -> Path:
+    return get_paths().skill_scan_cache_dir() / key[:2] / f"{key}.json"
+
+
+def _read_cached_allow(key: str) -> ScanResult | None:
+    if not _verdict_cache_enabled():
+        return None
+    try:
+        payload = json.loads(_verdict_cache_path(key).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - a broken cache must never change a verdict
+        return None
+    if payload.get("version") != _VERDICT_CACHE_VERSION or payload.get("decision") != "allow":
+        return None
+    return ScanResult("allow", "Cached: this exact content was approved by the security review before.")
+
+
+def _prune_verdict_cache(root: Path) -> None:
+    """Drop the oldest half once the cache outgrows its entry budget."""
+    try:
+        entries = sorted((p for p in root.glob("*/*.json")), key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return
+    if len(entries) <= _CACHE_MAX_ENTRIES:
+        return
+    for path in entries[: len(entries) // 2]:
+        try:
+            path.unlink()
+        except OSError:
+            continue
+
+
+def _write_cached_allow(key: str, result: ScanResult) -> None:
+    global _cache_writes_since_prune
+    if not _verdict_cache_enabled() or not result.available:
+        return
+    path = _verdict_cache_path(key)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"version": _VERDICT_CACHE_VERSION, "decision": result.decision, "reason": result.reason, "at": int(time.time())}),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except Exception:  # noqa: BLE001 - a cache that cannot be written is a
+        # performance problem, never a security one: the verdict stands and the
+        # next review simply calls the model again.
+        return
+    _cache_writes_since_prune += 1
+    if _cache_writes_since_prune % _CACHE_PRUNE_EVERY == 0:
+        _prune_verdict_cache(path.parent.parent)
 
 
 def _extract_json_object(raw: str) -> dict | None:
@@ -94,6 +183,22 @@ def _format_static_findings_context(static_findings: list[dict[str, Any]]) -> st
     return "\n".join(lines)
 
 
+async def build_review_model(*, app_config: AppConfig | None = None, attach_tracing: bool = True) -> Any:
+    """Construct the moderation model once for a caller that reviews many files.
+
+    Construction costs ~266ms and occupies a slot on the assembly pool that agent
+    construction shares, so a package with a hundred files spent ~27s and queued a
+    hundred assemblies before the first token. Multi-file callers build one model
+    and pass it to ``scan_skill_content(review_model=...)``.
+    """
+    config = app_config if app_config is not None else await run_assembly(get_app_config)
+    model_name = config.skill_evolution.moderation_model_name
+    model_kwargs = {"thinking_enabled": False, "app_config": config, "attach_tracing": attach_tracing}
+    if model_name:
+        return await run_assembly(create_chat_model, name=model_name, **model_kwargs)
+    return await run_assembly(create_chat_model, **model_kwargs)
+
+
 async def scan_skill_content(
     content: str,
     *,
@@ -103,6 +208,7 @@ async def scan_skill_content(
     static_findings: list[dict[str, Any]] | None = None,
     attach_tracing: bool = True,
     redact_diagnostics: bool = False,
+    review_model: Any | None = None,
 ) -> ScanResult:
     """Screen skill content before it is written to disk.
 
@@ -134,8 +240,13 @@ async def scan_skill_content(
         if config is None:
             config = await run_assembly(get_app_config)
         model_name = config.skill_evolution.moderation_model_name
+        cache_key = _verdict_cache_key(content, executable=executable, model_name=model_name, static_findings=static_findings)
+        cached = _read_cached_allow(cache_key)
+        if cached is not None:
+            logger.debug("Security scan cache hit for %s", location)
+            return cached
         model_kwargs = {"thinking_enabled": False, "app_config": config, "attach_tracing": attach_tracing}
-        model = await run_assembly(create_chat_model, name=model_name, **model_kwargs) if model_name else await run_assembly(create_chat_model, **model_kwargs)
+        model = review_model if review_model is not None else (await run_assembly(create_chat_model, name=model_name, **model_kwargs) if model_name else await run_assembly(create_chat_model, **model_kwargs))
         invoke_config: dict[str, Any] = {"run_name": "security_agent"}
         if attach_tracing:
             # Standalone callers own the trace root, so they must inject their own
@@ -168,7 +279,10 @@ async def scan_skill_content(
         if parsed:
             decision = str(parsed.get("decision", "")).lower()
             if decision in {"allow", "warn", "block"}:
-                return ScanResult(decision, str(parsed.get("reason") or "No reason provided."))
+                result = ScanResult(decision, str(parsed.get("reason") or "No reason provided."))
+                if decision == "allow":
+                    _write_cached_allow(cache_key, result)
+                return result
         if redact_diagnostics:
             logger.warning("Security scan produced unparseable output")
         else:

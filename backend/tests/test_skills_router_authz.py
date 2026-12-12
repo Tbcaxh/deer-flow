@@ -70,6 +70,13 @@ _GUARDED_ENDPOINTS = [
     ("put", "/api/skills/custom/demo", {"content": "---\nname: demo\ndescription: hijacked\n---\n"}),
     ("get", "/api/skills/custom/demo/history", None),
     ("post", "/api/skills/custom/demo/rollback", {"history_index": -1}),
+    # Publishing writes the shared team set every tenant is prompted with.
+    ("post", "/api/skills/demo/publish", {"overwrite": False}),
+    ("delete", "/api/skills/demo/publish", None),
+    # Approving a submission publishes it, and rejecting one ends another
+    # user's request: both are review decisions, not per-user writes.
+    ("post", "/api/skills/submissions/" + "0" * 32 + "/approve", {"overwrite": False}),
+    ("post", "/api/skills/submissions/" + "0" * 32 + "/reject", {"reason": "no"}),
 ]
 
 

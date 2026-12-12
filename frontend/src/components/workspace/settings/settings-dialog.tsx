@@ -1,8 +1,9 @@
 "use client";
 
+import type { LucideIcon } from "lucide-react";
 import {
-  BotIcon,
   BellIcon,
+  BotIcon,
   CableIcon,
   BrainIcon,
   KeyRoundIcon,
@@ -80,14 +81,19 @@ const SubagentSettingsPage = dynamic(
     ),
   { loading: SettingsPageLoading },
 );
-const ModelSettingsPage = dynamic(
+const PersonalModelSettingsPage = dynamic(
   () =>
-    import("./model-settings-page").then((module) => module.ModelSettingsPage),
+    import("./model-settings-page").then(
+      (module) => module.PersonalModelSettingsPage,
+    ),
   { loading: SettingsPageLoading },
 );
 // The operator console is not a settings section: it has its own surface at
 // `/admin`, reached from the sidebar, so account work sits apart from the
-// per-user preferences this dialog collects.
+// per-user preferences this dialog collects. Shared model management is a
+// console section too (`/admin/models`): one administrator edits what every
+// account can pick. The `models` section here is the *personal* catalog — the
+// signed-in account's own models, which no one else can see.
 export type SettingsSection =
   | "models"
   | "account"
@@ -120,9 +126,13 @@ export function SettingsDialog(props: SettingsDialogProps) {
     const items: {
       id: SettingsSection;
       label: string;
-      icon: typeof BotIcon;
-    }[] = [
-      { id: "models", label: t.settings.sections.models, icon: BotIcon },
+      icon: LucideIcon;
+    }[    ] = [
+      {
+        id: "models",
+        label: t.settings.sections.models,
+        icon: BotIcon,
+      },
       {
         id: "account",
         label: t.settings.sections.account,
@@ -220,7 +230,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
           </nav>
           <ScrollArea className="h-full min-h-0 rounded-lg border">
             <div className="space-y-8 p-6">
-              {activeId === "models" && <ModelSettingsPage />}
+              {activeId === "models" && <PersonalModelSettingsPage />}
               {activeId === "account" && <AccountSettingsPage />}
               {activeId === "appearance" && <AppearanceSettingsPage />}
               {activeId === "memory" && <MemorySettingsPage />}
