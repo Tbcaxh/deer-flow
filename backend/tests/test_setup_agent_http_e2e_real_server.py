@@ -23,11 +23,15 @@ finish, then read the filesystem.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+
+# /initialize requires the host-minted setup token (see auth/setup_token.py).
+os.environ.setdefault("DEER_FLOW_SETUP_TOKEN", "test-setup-token")
 from _agent_e2e_helpers import FakeToolCallingModel, build_single_tool_call_model
 
 
@@ -358,7 +362,7 @@ def test_real_http_only_an_admin_can_replace_the_default_agent_soul(
         patch("deerflow.agents.lead_agent.agent.create_chat_model", new=_build_fake_create_chat_model("the default agent")),
         TestClient(isolated_app) as client,
     ):
-        admin = client.post("/api/v1/auth/initialize", json={"email": "admin@example.com", "password": "very-strong-password-123"})
+        admin = client.post("/api/v1/auth/initialize", json={"email": "admin@example.com", "password": "very-strong-password-123", "setup_token": "test-setup-token"})
         assert admin.status_code == 201, admin.text
         admin_cookies = dict(client.cookies)
 

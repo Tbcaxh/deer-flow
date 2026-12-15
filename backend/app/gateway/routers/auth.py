@@ -18,6 +18,7 @@ from app.gateway.auth import (
     UserResponse,
     create_access_token,
     login_throttle,
+    setup_token,
 )
 from app.gateway.auth.config import get_auth_config
 from app.gateway.auth.errors import AuthErrorCode, AuthErrorResponse
@@ -35,6 +36,7 @@ from app.gateway.auth.oidc_state import (
 from app.gateway.auth.pat import PAT_MAX_NAME_LENGTH
 from app.gateway.auth.session_cookie import ACCESS_TOKEN_COOKIE_NAME, SESSION_PERSISTENCE_COOKIE_NAME, set_session_cookie
 from app.gateway.auth.session_cookie_state import SKIP_AUTH_CSRF_COOKIE_STATE_ATTR
+from app.gateway.auth.system_state import is_initialized
 from app.gateway.auth.user_provisioning import get_or_provision_oidc_user
 from app.gateway.csrf_middleware import CSRF_COOKIE_NAME, _request_origin, auth_csrf_cookie_settings, generate_csrf_token, is_secure_request
 from app.gateway.deps import get_current_user_from_request, get_local_provider
@@ -756,7 +758,12 @@ _SETUP_STATUS_INFLIGHT_GUARD = asyncio.Lock()
 
 @router.get("/setup-status")
 async def setup_status(request: Request):
-    """Check if an admin account exists. Returns needs_setup=True when no admin exists."""
+    """Whether this deployment still needs a first administrator.
+
+    ``needs_setup`` reads the persisted initialization marker, not the admin
+    count: once setup has happened the web door stays closed, even if the
+    admin rows are later lost.
+    """
     client_ip = await _get_client_ip(request)
     now = time.time()
 
@@ -790,9 +797,9 @@ async def setup_status(request: Request):
                         del _SETUP_STATUS_CACHE[k]
 
             async def _compute_setup_status() -> dict:
-                admin_count = await get_local_provider().count_admin_users()
+                initialized = await is_initialized()
                 registration_enabled = await asyncio.to_thread(_local_registration_enabled)
-                return {"needs_setup": admin_count == 0, "registration_enabled": registration_enabled}
+                return {"needs_setup": not initialized, "registration_enabled": registration_enabled}
 
             task = asyncio.create_task(_compute_setup_status())
             _SETUP_STATUS_INFLIGHT[client_ip] = task
@@ -818,6 +825,9 @@ class InitializeAdminRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8)
     remember_me: bool = True
+    # The first admin is not whoever reaches the port first: the request must
+    # carry the token minted on the host (see ``auth/setup_token.py``).
+    setup_token: str = Field(..., min_length=1, max_length=512, description="First-boot setup token, read from the host")
 
     _strong_password = field_validator("password")(classmethod(lambda cls, v: _validate_strong_password(v)))
 
@@ -826,13 +836,19 @@ class InitializeAdminRequest(BaseModel):
 async def initialize_admin(request: Request, response: Response, body: InitializeAdminRequest):
     """Create the first admin account on initial system setup.
 
-    Only callable when no admin exists. Returns 409 Conflict if an admin
-    already exists, including when a concurrent first-boot request won the
-    claim: the account is created through an atomic check-and-insert rather
-    than a count followed by a create.
+    Only callable when the deployment has never been initialized **and** the
+    caller presents the setup token. Both conditions matter: without the token
+    the endpoint would be first-come-first-served on a fresh deployment, and
+    gating on the admin count instead of the persisted marker would re-arm it
+    whenever the last admin row disappeared.
 
-    On success, the admin account is created with ``needs_setup=False`` and
-    the session cookie is set.
+    Returns 409 Conflict once initialized, including when a concurrent
+    first-boot request won the claim: the account is created through an atomic
+    check-and-insert that writes the initialization marker in the same
+    transaction. A valid token does not reopen an initialized deployment.
+
+    On success, the admin account is created with ``needs_setup=False``, the
+    token is discarded, and the session cookie is set.
     """
     already_initialized = HTTPException(
         status_code=status.HTTP_409_CONFLICT,
@@ -840,10 +856,36 @@ async def initialize_admin(request: Request, response: Response, body: Initializ
     )
 
     # Fast path only: an initialized system answers without hashing a
-    # password. The claim below is what actually decides, because a count
+    # password. ``create_first_admin`` is what actually decides, because a
     # read here cannot exclude a request already in flight.
-    if await get_local_provider().count_admin_users() > 0:
+    if await is_initialized():
         raise already_initialized
+
+    client_ip = await _get_client_ip(request)
+    # The shared per-IP lockout, best effort. The token carries 256 bits of
+    # entropy, so the lockout is a courtesy to the login budget rather than the
+    # control that stops guessing — a throttle store that cannot answer must
+    # not turn a correct install into a 500.
+    try:
+        await _check_rate_limit(client_ip)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.warning("Setup-token lockout check failed; continuing without it", exc_info=True)
+
+    if not setup_token.token_matches(body.setup_token):
+        try:
+            await _record_login_failure(client_ip)
+        except Exception:
+            logger.warning("Could not record the failed setup-token attempt", exc_info=True)
+        # The check mints the token when the host has none, so the error can
+        # point at a file that now exists.
+        token_path = setup_token.ensure_token()[1]
+        where = f"read it from {token_path}" if token_path is not None else f"use the value of {setup_token.SETUP_TOKEN_ENV}"
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=AuthErrorResponse(code=AuthErrorCode.SETUP_TOKEN_INVALID, message=f"Invalid setup token — {where} on the host and try again").model_dump(),
+        )
 
     try:
         user = await get_local_provider().create_first_admin(email=body.email, password=body.password)
@@ -855,6 +897,13 @@ async def initialize_admin(request: Request, response: Response, body: Initializ
 
     if user is None:
         raise already_initialized
+
+    # The token's job is done: nothing can claim this deployment any more.
+    setup_token.discard_token()
+    try:
+        await _record_login_success(client_ip)
+    except Exception:
+        logger.warning("Could not clear the lockout counter after initialisation", exc_info=True)
 
     token = create_access_token(str(user.id), token_version=user.token_version)
     _set_session_cookie(response, token, request, remember_me=body.remember_me)

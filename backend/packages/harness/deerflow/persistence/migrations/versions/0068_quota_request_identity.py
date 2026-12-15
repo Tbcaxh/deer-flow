@@ -14,6 +14,8 @@ is deleted.
 import sqlalchemy as sa
 from alembic import op
 
+from deerflow.persistence.migrations._helpers import safe_add_column, safe_drop_column
+
 revision = "0068_quota_request_identity"
 down_revision = "0067_user_quota"
 branch_labels = None
@@ -21,9 +23,8 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table("quota_requests", schema=None) as batch_op:
-        batch_op.add_column(sa.Column("user_email", sa.String(length=320), nullable=True))
-        batch_op.add_column(sa.Column("decided_by_email", sa.String(length=320), nullable=True))
+    safe_add_column("quota_requests", sa.Column("user_email", sa.String(length=320), nullable=True))
+    safe_add_column("quota_requests", sa.Column("decided_by_email", sa.String(length=320), nullable=True))
 
     # One pass over the existing history, before any account can be deleted and
     # take the only copy of these addresses with it.
@@ -40,6 +41,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.batch_alter_table("quota_requests", schema=None) as batch_op:
-        batch_op.drop_column("decided_by_email")
-        batch_op.drop_column("user_email")
+    safe_drop_column("quota_requests", "decided_by_email")
+    safe_drop_column("quota_requests", "user_email")

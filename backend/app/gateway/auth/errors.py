@@ -21,6 +21,7 @@ class AuthErrorCode(StrEnum):
     PROVIDER_NOT_FOUND = "provider_not_found"
     NOT_AUTHENTICATED = "not_authenticated"
     SYSTEM_ALREADY_INITIALIZED = "system_already_initialized"
+    SETUP_TOKEN_INVALID = "setup_token_invalid"
     REGISTRATION_DISABLED = "registration_disabled"
     ACCOUNT_DISABLED = "account_disabled"
 

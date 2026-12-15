@@ -8,6 +8,7 @@ allowlist can still be joined by any address through the local path. These tests
 gate that lets such a deployment close it.
 """
 
+import os
 import secrets
 
 import pytest
@@ -17,6 +18,9 @@ from app.gateway.auth.config import AuthConfig, set_auth_config
 from deerflow.config.auth_config import AuthAppConfig, LocalAuthConfig
 
 _TEST_SECRET = "test-secret-key-for-registration-gate-tests-only"
+
+# /initialize is gated by the host-minted setup token, not by allow_registration.
+os.environ.setdefault("DEER_FLOW_SETUP_TOKEN", "test-setup-token")
 
 
 @pytest.fixture(autouse=True)
@@ -161,6 +165,6 @@ def test_initialize_is_not_gated_by_the_registration_flag(client):
     """
     resp = client(allow_registration=False).post(
         "/api/v1/auth/initialize",
-        json={"email": _unique_email("gate-initialize"), "password": "Tr0ub4dor3a!"},
+        json={"email": _unique_email("gate-initialize"), "password": "Tr0ub4dor3a!", "setup_token": "test-setup-token"},
     )
     assert resp.status_code == 201

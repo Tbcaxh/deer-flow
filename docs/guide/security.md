@@ -61,9 +61,32 @@ after putting the security measures below in place. Local runs apply `BIND_HOST`
 to nginx on port `2026` only; the Gateway and frontend stay on loopback behind
 it.
 
-**Complete first-run setup before the host becomes reachable.** A fresh
-instance has no accounts yet, so create the admin account through `/setup`
-immediately after starting any deployment that is not loopback-only.
+**The first admin needs the host-minted setup token.** A fresh instance has no
+accounts, so `/setup` is the only way in — and it must not be whoever reaches
+the port first. On first boot the Gateway mints
+`{DEER_FLOW_HOME}/setup_token.txt` (mode `0600`, path logged, contents never
+logged) and `POST /api/v1/auth/initialize` rejects a request that does not carry
+that value with `403 setup_token_invalid`. Read the file on the host and paste
+it into the setup form.
+
+- Containers, IaC and multi-replica deployments pin the value with
+  `DEER_FLOW_SETUP_TOKEN` rather than reading a file off one replica.
+- The token file is deleted once the first admin exists, so a restored or copied
+  database is not claimable with a token someone read earlier.
+- Still finish setup before exposing the port: the token closes the claiming
+  window, it does not replace the loopback default or an IP allowlist.
+
+**Recovering a deployment that lost its administrators.** The API refuses to
+delete, demote or disable the last active admin, so this only happens through
+hand-edited data, a restore or a failed migration. Web setup stays closed even
+then: `system_state.admin_initialized` records that setup happened once, and the
+marker is written in the same transaction as the first admin, so the
+unauthenticated endpoint never reopens. Run
+`python -m app.gateway.auth.reset_admin --create --email you@example.com` on the
+host; it creates the admin (atomic, only when none exists) and writes a one-time
+password to `.deer-flow/admin_initial_credentials.txt`. Without `--create` the
+command resets an existing admin's password and re-enables the account if it was
+disabled.
 
 ## Security Recommendations
 

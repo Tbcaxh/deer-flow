@@ -18,6 +18,21 @@ from deerflow.config.paths import get_paths
 _CREDENTIAL_FILENAME = "admin_initial_credentials.txt"
 
 
+def write_private_text(target: Path, content: str) -> Path:
+    """Create-or-truncate ``target`` with mode 0600 in a single open call.
+
+    Secrets written this way are never world-readable, not even for the window
+    between a ``write_text`` and a following ``chmod``. ``O_TRUNC`` rather than
+    ``O_EXCL`` lets an existing file be rewritten without an unlink-then-create
+    dance. Returns the resolved path.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(content)
+    return target.resolve()
+
+
 def write_initial_credentials(email: str, password: str, *, label: str = "initial") -> Path:
     """Write the admin email + password to ``{base_dir}/admin_initial_credentials.txt``.
 
@@ -32,17 +47,9 @@ def write_initial_credentials(email: str, password: str, *, label: str = "initia
     Returns the absolute :class:`Path` to the file.
     """
     target = get_paths().base_dir / _CREDENTIAL_FILENAME
-    target.parent.mkdir(parents=True, exist_ok=True)
 
     content = (
         f"# DeerFlow admin {label} credentials\n# This file is generated on first boot or password reset.\n# Change the password after login via Settings -> Account,\n# then delete this file.\n#\nemail: {email}\npassword: {password}\n"
     )
 
-    # Atomic 0600 create-or-truncate. O_TRUNC (not O_EXCL) so the
-    # reset-password path can rewrite an existing file without a
-    # separate unlink-then-create dance.
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(content)
-
-    return target.resolve()
+    return write_private_text(target, content)

@@ -44,6 +44,7 @@ from deerflow.persistence.scheduled_task_runs.model import ScheduledTaskRunRow
 from deerflow.persistence.scheduled_tasks.model import ScheduledTaskRow
 from deerflow.persistence.skill_mutations.model import SkillAssetRow, SkillOperationRow, SkillOwnerRow, SkillProposalRow
 from deerflow.persistence.subagent_batches.model import SubagentBatchItemRow, SubagentBatchRow
+from deerflow.persistence.system_state.model import SystemStateRow
 from deerflow.persistence.thread_meta.model import ThreadMetaRow
 from deerflow.persistence.thread_reads.model import ThreadReadMarkerRow, ThreadReadVersionRow
 from deerflow.persistence.thread_shares.model import ShareArtifactRow, ThreadShareRow
@@ -96,6 +97,7 @@ __all__ = [
     "ScheduledTaskRunRow",
     "SubagentBatchRow",
     "SubagentBatchItemRow",
+    "SystemStateRow",
     "ThreadMetaRow",
     "ThreadReadMarkerRow",
     "ThreadReadVersionRow",

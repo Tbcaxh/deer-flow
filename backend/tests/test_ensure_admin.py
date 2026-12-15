@@ -33,7 +33,27 @@ def _make_app_stub(store=None):
     return app
 
 
+_init_marker_state = {"initialized": True}
+
+
+@pytest.fixture(autouse=True)
+def _patch_init_marker(monkeypatch):
+    """Drive the persisted setup marker from ``admin_count``.
+
+    Startup decides "first boot" from the ``admin_initialized`` flag, not from
+    counting admins. These tests express each scenario as an admin count, so
+    the fixture derives the flag from it: zero admins means never initialized.
+    """
+
+    async def _is_initialized():
+        return _init_marker_state["initialized"]
+
+    monkeypatch.setattr("app.gateway.app.system_state.is_initialized", _is_initialized)
+    yield
+
+
 def _make_provider(admin_count=0):
+    _init_marker_state["initialized"] = admin_count > 0
     p = AsyncMock()
     p.count_users = AsyncMock(return_value=admin_count)
     p.count_admin_users = AsyncMock(return_value=admin_count)
