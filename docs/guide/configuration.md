@@ -266,7 +266,8 @@ fences, including unclosed fences, in complete and streamed replies.
    limits and vision overrides; unknown IDs do not receive invented capabilities.
    Leave the key blank on edit to retain it for the same connection. Switching
    provider or custom endpoint requires a new key, and preset models must be
-   disabled before clearing their key. YAML models remain read-only.
+   disabled before clearing their key. Models declared in `config.yaml` are
+   edited the same way — see **Models from the server configuration** below.
 
    Connection testing uses the same model factory and protocol as chat, sends a
    bounded streaming tool-call request and never saves the draft. It may incur
@@ -290,13 +291,23 @@ fences, including unclosed fences, in complete and streamed replies.
    DeepSeek model ID (default: `deepseek-flash`). The same tests can be run on
    unfixed and fixed revisions; success is always the expected result.
 
-   YAML models remain read-only in this page and take precedence on name conflicts.
-   Managed models are appended after YAML models; edits apply to new configuration
-   snapshots, while active runs retain their existing snapshot. Disabling a model
-   removes it from future selection/resolution, so update any custom-agent or scheduled
-   task definitions that explicitly reference it before disabling it.
-   Models added there are shared by the deployment and remain subject to the
-   existing model authorization policy.
+   Models declared in `config.yaml` also appear in this page and can be edited and
+   disabled there. The file stays authoritative: an edit is stored as a patch in
+   the managed catalog's directory and folded onto the YAML profile when the
+   effective snapshot is built, so `config.yaml` — which may be a read-only mount
+   and carries operator comments — is never rewritten. The dialog can change the
+   base URL, API key, model ID, display name, token limits, vision flag and
+   enabled state; everything it cannot express (the `use:` adapter, `extra_body`,
+   the reasoning contract) keeps the file's values. A blank key field keeps the
+   stored key and **Reset to server configuration** drops every edit of that
+   model, including a replacement key. A row marked *edited* has a patch; the
+   patch is merged on save, so disabling from the row never drops an earlier edit.
+   YAML names stay reserved for the file: a managed model cannot take one, and a
+   managed model is still appended after YAML models. Disabling either kind
+   removes it from future selection/resolution, so update any custom-agent or
+   scheduled task definition that explicitly references it first. Models added
+   there are shared by the deployment and remain subject to the existing model
+   authorization policy.
 
    Every signed-in account may also keep its own models: **Settings → Models**,
    reachable from the chat model picker's *Configure custom models* entry
@@ -324,7 +335,9 @@ fences, including unclosed fences, in complete and streamed replies.
    is protected by filesystem permissions; encryption does not protect against
    someone who can read both files. Losing the key requires restoring the backup.
    Reads and writes fail if the catalog cannot be decrypted, rather than replacing it.
-   This storage is independent of the SQL backend and works with read-only YAML mounts.
+   Edits to `config.yaml` models live in the same directory
+   (`config-overrides.enc`, same key), so one backup restores both layers. This
+   storage is independent of the SQL backend and works with read-only YAML mounts.
 
    When several models are configured, open either model picker and use the
    star beside a model to favorite it. Favorites appear first in both the main

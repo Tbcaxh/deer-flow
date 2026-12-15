@@ -21,7 +21,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { GatewayApiError } from "@/core/api/errors";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { useI18n } from "@/core/i18n/hooks";
 import { MODELS_QUERY_KEY } from "@/core/models/hooks";
@@ -30,6 +29,7 @@ import {
   loadManagedModelProviders,
   modelDraft,
   normalizeBaseURL,
+  saveConfigModel,
   saveManagedModel,
   testManagedModel,
   type ConfigModel,
@@ -48,28 +48,11 @@ import {
 } from "@/core/models/personal-models";
 import { isStaticWebsiteOnly } from "@/core/static-mode";
 
+import { ConfigModelEditor } from "./config-model-editor";
 import { ModelCatalogDialog } from "./model-catalog-dialog";
 import { ModelConnectionFields } from "./model-connection-fields";
+import { modelManagementError } from "./model-management-error";
 import { SettingsSection } from "./settings-section";
-
-function modelManagementError(
-  error: unknown,
-  text: {
-    failed: string;
-    revisionConflict: string;
-    keyOrCapabilities: string;
-    invalidModel: string;
-  },
-) {
-  if (error instanceof GatewayApiError) {
-    if (error.status === 409) return text.revisionConflict;
-    if (error.code === "model_key_or_capabilities")
-      return text.keyOrCapabilities;
-    if (error.status === 422) return text.invalidModel;
-    return text.failed;
-  }
-  return error instanceof Error ? error.message : text.failed;
-}
 
 /**
  * Shared models are deployment-wide (`/admin/models`); personal models are the
@@ -126,15 +109,28 @@ export function ModelSettingsPage({
     enabled: canManage,
   });
   const providers = useQuery({
-    queryKey: [personal ? "personal-model-providers" : "managed-model-providers", user?.id],
+    queryKey: [
+      personal ? "personal-model-providers" : "managed-model-providers",
+      user?.id,
+    ],
     queryFn: ({ signal }) => loadProviders(signal),
     enabled: canManage,
     staleTime: Infinity,
   });
-  const [editing, setEditing] = useState<ManagedModel | "new" | null>(null);
+  const [editing, setEditing] = useState<CatalogEntry | "new" | null>(null);
   const [pending, setPending] = useState(false);
   const [importing, setImporting] = useState(false);
   const [search, setSearch] = useState("");
+  // A config.yaml model opens its own dialog: its provider is fixed by the file,
+  // and the edit is stored as a patch instead of a model record.
+  const editingManaged =
+    editing !== null && editing !== "new" && editing.source !== "config"
+      ? editing
+      : null;
+  const editingConfig =
+    editing !== null && editing !== "new" && editing.source === "config"
+      ? editing
+      : null;
   async function refresh() {
     await Promise.all([
       client.invalidateQueries({ queryKey: [catalogKey] }),
@@ -143,13 +139,22 @@ export function ModelSettingsPage({
       client.invalidateQueries({ queryKey: MODELS_QUERY_KEY }),
     ]);
   }
-  async function toggle(model: ManagedModel) {
+  async function toggle(model: CatalogEntry) {
     setPending(true);
     try {
-      await saveModel({
-        config: { ...modelDraft(model), enabled: !model.enabled },
-        expected_revision: model.revision,
-      });
+      if (model.source === "config") {
+        // Only `enabled` is sent: the Gateway merges it over the stored patch,
+        // so a toggle never drops an earlier edit of this model.
+        await saveConfigModel(model.name, {
+          config: { name: model.name, enabled: !model.enabled },
+          expected_revision: model.revision,
+        });
+      } else {
+        await saveModel({
+          config: { ...modelDraft(model), enabled: !model.enabled },
+          expected_revision: model.revision,
+        });
+      }
       await refresh();
     } catch (error) {
       toast.error(modelManagementError(error, text));
@@ -255,43 +260,45 @@ export function ModelSettingsPage({
                       </>
                     )}
                     {model.model} ·{" "}
-                    {model.source === "config"
-                      ? text.yaml
-                      : model.enabled
-                        ? text.enabled
-                        : text.disabled}
+                    {model.source === "config" && <>{text.yaml} · </>}
+                    {model.enabled ? text.enabled : text.disabled}
+                    {model.source === "config" && model.overridden
+                      ? ` · ${text.overridden}`
+                      : null}
                   </p>
                   {model.source !== "config" && model.conflict && (
                     <p role="alert">{text.conflict}</p>
                   )}
                 </div>
-                {model.source !== "config" && (
-                  <div className="flex gap-2">
+                <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    disabled={
+                      pending || (model.source !== "config" && model.conflict)
+                    }
+                    onClick={() => setEditing(model)}
+                  >
+                    {text.edit}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={
+                      pending || (model.source !== "config" && model.conflict)
+                    }
+                    onClick={() => void toggle(model)}
+                  >
+                    {model.enabled ? text.disable : text.enable}
+                  </Button>
+                  {personal && model.source !== "config" && (
                     <Button
                       variant="outline"
-                      disabled={pending || model.conflict}
-                      onClick={() => setEditing(model)}
+                      disabled={pending}
+                      onClick={() => void remove(model)}
                     >
-                      {text.edit}
+                      {page.delete}
                     </Button>
-                    <Button
-                      variant="outline"
-                      disabled={pending || model.conflict}
-                      onClick={() => void toggle(model)}
-                    >
-                      {model.enabled ? text.disable : text.enable}
-                    </Button>
-                    {personal && (
-                      <Button
-                        variant="outline"
-                        disabled={pending}
-                        onClick={() => void remove(model)}
-                      >
-                        {page.delete}
-                      </Button>
-                    )}
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             ))}
           {importing && !personal && (
@@ -305,18 +312,28 @@ export function ModelSettingsPage({
               saved={refresh}
             />
           )}
-          {editing && (
+          {(editing === "new" || editingManaged !== null) && (
             <ModelEditor
               key={`${user?.id}:${personal ? "personal" : "shared"}:${
-                editing === "new" ? "new" : editing.name
+                editing === "new" ? "new" : editingManaged?.name
               }`}
-              model={editing === "new" ? undefined : editing}
+              model={
+                editing === "new" ? undefined : (editingManaged ?? undefined)
+              }
               close={() => setEditing(null)}
               saved={refresh}
               providers={providers.data?.providers ?? []}
               save={saveModel}
               probe={testModel}
               defaultProvider={personal ? "openai-compatible" : "openai"}
+            />
+          )}
+          {editingConfig !== null && (
+            <ConfigModelEditor
+              key={`config:${editingConfig.name}`}
+              model={editingConfig}
+              close={() => setEditing(null)}
+              saved={refresh}
             />
           )}
         </div>
@@ -392,7 +409,9 @@ function ModelEditor({
     // endpoint would make the client request `/chat/completions` twice.
     const { base_url: baseURL, ...rest } = draft;
     return {
-      config: baseURL ? { ...rest, base_url: normalizeBaseURL(baseURL) } : draft,
+      config: baseURL
+        ? { ...rest, base_url: normalizeBaseURL(baseURL) }
+        : draft,
       expected_revision: model?.revision ?? null,
     };
   }

@@ -445,6 +445,12 @@ class AppConfig(BaseModel):
     # snapshot carries them (see ``personal_models.merge_personal_models``), which
     # is how the models API tags a source and authorization recognises an owner.
     _personal_model_names: set[str] = PrivateAttr(default_factory=set)
+    # The file's own model list, before console overrides are folded in: the
+    # console lists what ``config.yaml`` declares even when a patch edited or
+    # disabled an entry, because a model missing from the list could not be
+    # re-enabled there (see ``config_model_overrides``).
+    _yaml_models: list[ModelConfig] = PrivateAttr(default_factory=list)
+    _config_override_names: set[str] = PrivateAttr(default_factory=set)
     _models_by_name: dict[str, ModelConfig] = PrivateAttr(default_factory=dict)
     _tools_by_name: dict[str, ToolConfig] = PrivateAttr(default_factory=dict)
     _tool_groups_by_name: dict[str, ToolGroupConfig] = PrivateAttr(default_factory=dict)

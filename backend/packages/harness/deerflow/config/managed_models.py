@@ -295,19 +295,43 @@ class ManagedModelStore:
 
 
 def merge_managed_models(config: AppConfig) -> AppConfig:
-    """Return a fresh effective snapshot on changes; never mutate an active run."""
+    """Return a fresh effective snapshot on changes; never mutate an active run.
+
+    Two console-editable layers sit on top of the file: patches for the file's
+    own models (``config_model_overrides``) and the managed catalog, which is
+    appended after them. A patch can edit fields the console cannot express
+    around, so it is folded onto the YAML profile instead of replacing it.
+    """
     global _cache
+    from deerflow.config.config_model_overrides import ConfigModelOverrideStore, apply_config_model_overrides
+
     store = ManagedModelStore()
-    signature = (str(store.path), get_config_signature(store.path), get_config_signature(store.key_path))
-    if signature[1] is None:
+    overrides = ConfigModelOverrideStore()
+    catalog_signature = get_config_signature(store.path)
+    override_signature = get_config_signature(overrides.path)
+    if catalog_signature is None and override_signature is None:
+        # Neither layer has ever been written: the file alone is the snapshot,
+        # so its own list is what the console lists and nothing needs folding.
         return config
+    signature = (str(store.path), catalog_signature, get_config_signature(store.key_path), str(overrides.path), override_signature)
     with _lock:
         if _cache is not None and _cache[0] is config and _cache[1] == signature:
             return _cache[2]
-        yaml_names = {item.name for item in config.models}
-        managed = [item.runtime_config() for item in store.list() if item.enabled and item.name not in yaml_names]
-        result = config.model_copy(update={"models": [*config.models, *managed]})
-        result._models_by_name = {**config._models_by_name, **{item.name: item for item in managed}}
+        records = store.list() if catalog_signature is not None else []
+        patches = overrides.list() if override_signature is not None else []
+        yaml_models, patched_names = apply_config_model_overrides(config.models, patches)
+        yaml_names = {item.name for item in yaml_models}
+        managed = [item.runtime_config() for item in records if item.enabled and item.name not in yaml_names]
+        result = config.model_copy(update={"models": [*yaml_models, *managed]})
+        result._yaml_models = list(config.models)
+        result._config_override_names = patched_names
+        # The file's own index still points at the unpatched entries (and at the
+        # ones a patch disabled), so the touched names are rebuilt from the
+        # effective list rather than merged over it.
+        by_name = {**config._models_by_name, **{item.name: item for item in yaml_models}}
+        for name in patched_names - {item.name for item in yaml_models}:
+            by_name.pop(name, None)
+        result._models_by_name = {**by_name, **{item.name: item for item in managed}}
         result._managed_model_names = {item.name for item in managed}
         _cache = (config, signature, result)
         return result

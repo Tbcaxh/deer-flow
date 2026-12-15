@@ -521,6 +521,23 @@ remain authoritative. The Web editor invalidates both the management query and
 users retain the existing model-use authorization; only administrators can
 manage the shared catalog. Static/demo mode disables management.
 
+Models declared in `config.yaml` are editable from the same page through a
+separate layer: `PUT /api/managed-models/config/{name}` stores a patch
+(`config-overrides.enc` in `managed-models/`, same key) and `DELETE` drops it.
+The patch is folded onto the YAML `ModelConfig` when the snapshot is built, so
+the file is never rewritten and fields the form cannot express — `use:`,
+`extra_body`, `when_thinking_*`, the reasoning contract, temperature — keep the
+file's values. Editable: `display_name`, `model`, `base_url` (mapped to
+`api_base`, trimmed like a managed endpoint), `api_key`, `context_window`,
+`max_tokens`, `supports_vision`, `enabled`. `null` leaves the file's value, an
+absent key keeps the stored one and an empty string falls back to the file's
+key; patches merge on save, so an `enabled`-only toggle keeps earlier edits.
+`GET /api/managed-models` lists these rows with `editable`, `overridden` and the
+patch `revision`, and keeps listing a disabled entry so it can be re-enabled.
+`POST /api/managed-models/config/{name}/test` probes the draft through the same
+bounded path without saving. A YAML name stays reserved for the file: managed
+records cannot take it even while a patch disables the model.
+
 Testing never saves the draft. It constructs the same resolved `ModelConfig`
 through `create_chat_model` as chat, with tracing disabled, no SDK retries, a
 15-second SDK timeout and a 20-second overall deadline. Optional thinking is

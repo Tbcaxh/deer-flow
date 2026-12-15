@@ -373,3 +373,221 @@ for index in range(5):
     if os.name == "posix":
         assert store.path.stat().st_mode & 0o777 == 0o600
         assert store.key_path.stat().st_mode & 0o777 == 0o600
+
+
+# ── Console edits to config.yaml models ────────────────────────────────────
+# The console may edit and disable the file's models, but the file stays the
+# source of truth: edits are patches beside the managed catalog, so the fields
+# the form cannot show (``use:``, ``extra_body``, the reasoning contract) keep
+# running exactly as written.
+
+
+def yaml_model(**kwargs):
+    return {
+        "name": "glm-flash",
+        "display_name": "GLM-5.3-Flash",
+        "use": "deerflow.models.patched_deepseek:PatchedChatDeepSeek",
+        "model": "glm-5.3-flash",
+        "api_base": "https://gateway.example.com/v1",
+        "api_key": "file-key",
+        "max_tokens": 131072,
+        "context_window": 1000000,
+        "supports_vision": True,
+        "extra_body": {"tool_stream": True},
+        **kwargs,
+    }
+
+
+def config_base(**kwargs) -> AppConfig:
+    return AppConfig.model_validate({"sandbox": {"use": "test"}, "models": [yaml_model(**kwargs)]})
+
+
+def test_a_patch_edits_console_fields_and_keeps_the_yaml_wiring(store):
+    from deerflow.config.config_model_overrides import ConfigModelOverride, ConfigModelOverrideStore
+
+    base = config_base()
+    overrides = ConfigModelOverrideStore()
+    saved = overrides.save(ConfigModelOverride(name="glm-flash", display_name="GLM Flash (edited)", model="glm-5.3-flash-next", base_url="https://other.example.com/v1/chat/completions", max_tokens=4096), expected_revision=None)
+
+    merged = merge_managed_models(base)
+    model = merged.get_model_config("glm-flash")
+    assert model is not None
+    assert model.display_name == "GLM Flash (edited)"
+    assert model.model == "glm-5.3-flash-next"
+    # A pasted full endpoint is trimmed to the prefix the client appends to.
+    assert model.api_base == "https://other.example.com/v1"
+    assert model.max_tokens == 4096
+    # Untouched fields, including the wire details the form cannot express.
+    assert model.use == "deerflow.models.patched_deepseek:PatchedChatDeepSeek"
+    assert model.extra_body == {"tool_stream": True}
+    assert model.context_window == 1000000
+    assert model.api_key == "file-key"
+    assert saved.revision is not None
+    # The file's own config object is never mutated: an active run keeps what it
+    # was given, and the next snapshot is freshly built.
+    assert base.get_model_config("glm-flash").display_name == "GLM-5.3-Flash"
+
+
+def test_patch_keys_are_encrypted_and_kept_when_the_field_is_left_blank(store):
+    from pydantic import SecretStr
+
+    from deerflow.config.config_model_overrides import ConfigModelOverride, ConfigModelOverrideStore
+
+    overrides = ConfigModelOverrideStore()
+    first = overrides.save(ConfigModelOverride(name="glm-flash", api_key="edited-secret"), expected_revision=None)
+    assert b"edited-secret" not in overrides.path.read_bytes()
+
+    # The dialog cannot render a saved key, so a blank field must not erase it.
+    kept = overrides.save(ConfigModelOverride(name="glm-flash", display_name="Renamed"), expected_revision=first.revision)
+    assert kept.api_key.get_secret_value() == "edited-secret"
+
+    cleared = overrides.save(ConfigModelOverride(name="glm-flash", api_key=SecretStr("")), expected_revision=kept.revision)
+    assert cleared.api_key is None, "clearing falls back to the file's own key"
+    assert merge_managed_models(config_base()).get_model_config("glm-flash").api_key == "file-key"
+
+
+def test_an_enable_toggle_keeps_the_other_stored_edits(store):
+    """The row's toggle sends only ``enabled``; it must not unpin earlier edits."""
+    from deerflow.config.config_model_overrides import ConfigModelOverride, ConfigModelOverrideStore
+
+    overrides = ConfigModelOverrideStore()
+    first = overrides.save(ConfigModelOverride(name="glm-flash", display_name="Edited", base_url="https://other.example.com/v1"), expected_revision=None)
+    toggled = overrides.save(ConfigModelOverride(name="glm-flash", enabled=False), expected_revision=first.revision)
+    assert toggled.enabled is False
+    assert toggled.display_name == "Edited"
+    assert toggled.base_url == "https://other.example.com/v1"
+    assert merge_managed_models(config_base()).get_model_config("glm-flash") is None
+
+    overrides.save(ConfigModelOverride(name="glm-flash", enabled=True), expected_revision=toggled.revision)
+    restored = merge_managed_models(config_base()).get_model_config("glm-flash")
+    assert restored.display_name == "Edited"
+    assert restored.api_base == "https://other.example.com/v1"
+
+
+def test_disabling_a_yaml_model_removes_it_from_selection_and_resolution(store):
+    from deerflow.config.config_model_overrides import ConfigModelOverride, ConfigModelOverrideStore
+
+    base = AppConfig.model_validate({"sandbox": {"use": "test"}, "models": [yaml_model(), yaml_model(name="glm-pro", model="glm-5.4")]})
+    saved = ConfigModelOverrideStore().save(ConfigModelOverride(name="glm-flash", enabled=False), expected_revision=None)
+
+    merged = merge_managed_models(base)
+    assert [item.name for item in merged.models] == ["glm-pro"]
+    assert merged.get_model_config("glm-flash") is None, "a disabled file model stops resolving by name"
+    assert base.get_model_config("glm-flash") is not None
+
+    # Re-enabling is another patch, not a new model.
+    ConfigModelOverrideStore().save(ConfigModelOverride(name="glm-flash", enabled=True), expected_revision=saved.revision)
+    assert [item.name for item in merge_managed_models(base).models] == ["glm-flash", "glm-pro"]
+
+
+def test_resetting_an_override_restores_the_file_entry(store):
+    from deerflow.config.config_model_overrides import ConfigModelOverride, ConfigModelOverrideStore
+
+    base = config_base()
+    overrides = ConfigModelOverrideStore()
+    saved = overrides.save(ConfigModelOverride(name="glm-flash", display_name="Edited", enabled=False), expected_revision=None)
+    assert merge_managed_models(base).get_model_config("glm-flash") is None
+
+    overrides.delete("glm-flash")
+    restored = merge_managed_models(base).get_model_config("glm-flash")
+    assert restored is not None
+    assert restored.display_name == "GLM-5.3-Flash"
+    with pytest.raises(FileNotFoundError):
+        overrides.delete("glm-flash")
+    assert saved.revision is not None
+
+
+def test_config_loader_sees_override_changes_without_yaml_write(store, tmp_path, monkeypatch):
+    import yaml as yaml_module
+
+    from deerflow.config.app_config import get_app_config, reset_app_config
+    from deerflow.config.config_model_overrides import ConfigModelOverride, ConfigModelOverrideStore
+
+    path = tmp_path / "config.yaml"
+    original = yaml_module.safe_dump({"sandbox": {"use": "test"}, "models": [yaml_model()]}, sort_keys=False)
+    path.write_text(original, encoding="utf-8")
+    monkeypatch.setenv("DEER_FLOW_CONFIG_PATH", str(path))
+    monkeypatch.delenv("DEER_FLOW_EXTENSIONS_CONFIG_PATH", raising=False)
+    reset_app_config()
+    try:
+        assert get_app_config().get_model_config("glm-flash").display_name == "GLM-5.3-Flash"
+        ConfigModelOverrideStore().save(ConfigModelOverride(name="glm-flash", display_name="Edited"), expected_revision=None)
+        # No managed catalog exists in this deployment, so the override alone must
+        # be what invalidates the snapshot.
+        assert get_app_config().get_model_config("glm-flash").display_name == "Edited"
+        ConfigModelOverrideStore().save(ConfigModelOverride(name="glm-flash", enabled=False), expected_revision=ConfigModelOverrideStore().get("glm-flash").revision)
+        assert get_app_config().get_model_config("glm-flash") is None
+        assert path.read_text(encoding="utf-8") == original
+    finally:
+        reset_app_config()
+
+
+@pytest.mark.asyncio
+async def test_config_model_edit_api_is_admin_only_and_lists_its_state(store, monkeypatch):
+    from app.gateway.routers import managed_models as router
+    from deerflow.config.config_model_overrides import ConfigModelOverride
+
+    monkeypatch.setattr(router, "get_app_config", lambda: config_base())
+    admin = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="admin")))
+    member = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="user")))
+    body = router.ConfigModelSaveRequest(config=ConfigModelOverride(name="glm-flash", display_name="Edited"))
+
+    with pytest.raises(HTTPException) as exc:
+        await router.save_config_model(member, "glm-flash", body)
+    assert exc.value.status_code == 403
+
+    saved = await router.save_config_model(admin, "glm-flash", body)
+    assert saved["overridden"] is True and saved["editable"] is True
+    assert saved["display_name"] == "Edited"
+    assert "api_key" not in saved
+
+    catalog = await router.list_managed_models(admin)
+    row = next(item for item in catalog["models"] if item["name"] == "glm-flash")
+    assert row["source"] == "config" and row["revision"] == saved["revision"]
+    assert row["base_url"] == "https://gateway.example.com/v1"
+    assert row["has_api_key"] is True
+
+    # A YAML name stays reserved for managed records even while it is patched.
+    with pytest.raises(HTTPException) as exc:
+        await router.save_model(admin, router.SaveModelRequest(config=profile().model_copy(update={"name": "glm-flash"})))
+    assert exc.value.status_code == 409
+
+    with pytest.raises(HTTPException) as exc:
+        await router.save_config_model(admin, "missing", router.ConfigModelSaveRequest(config=ConfigModelOverride(name="missing")))
+    assert exc.value.status_code == 404
+    with pytest.raises(HTTPException) as exc:
+        await router.save_config_model(admin, "glm-flash", router.ConfigModelSaveRequest(config=ConfigModelOverride(name="another")))
+    assert exc.value.status_code == 422
+
+    reset = await router.reset_config_model(admin, "glm-flash")
+    assert reset["overridden"] is False and reset["display_name"] == "GLM-5.3-Flash"
+    assert (await router.reset_config_model(admin, "glm-flash"))["overridden"] is False
+
+
+@pytest.mark.asyncio
+async def test_config_model_probe_applies_the_draft_without_saving(store, monkeypatch):
+    from app.gateway.routers import managed_models as router
+    from deerflow.config.config_model_overrides import ConfigModelOverride, ConfigModelOverrideStore
+
+    monkeypatch.setattr(router, "get_app_config", lambda: config_base())
+    previous = ConfigModelOverrideStore().save(ConfigModelOverride(name="glm-flash", api_key="edited-secret"), expected_revision=None)
+    admin = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(system_role="admin")))
+    captured: dict = {}
+
+    async def fake_probe(config):
+        captured["config"] = config
+        return {"ok": True, "message": "success"}
+
+    monkeypatch.setattr(router, "run_config_probe", fake_probe)
+    body = router.ConfigModelSaveRequest(config=ConfigModelOverride(name="glm-flash", model="draft-model"), expected_revision=previous.revision)
+
+    assert (await router.test_config_model(admin, "glm-flash", body))["message"] == "success"
+    probed = captured["config"]
+    assert probed.model == "draft-model", "the drafts edits are what gets tested"
+    assert probed.api_key == "edited-secret", "a blank key field keeps the saved one"
+    assert probed.use.endswith("PatchedChatDeepSeek")
+    assert ConfigModelOverrideStore().get("glm-flash").model is None, "testing never saves"
+
+    with pytest.raises(HTTPException) as exc:
+        await router.test_config_model(admin, "glm-flash", router.ConfigModelSaveRequest(config=ConfigModelOverride(name="glm-flash"), expected_revision="stale"))
+    assert exc.value.status_code == 409
