@@ -16,6 +16,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 os.environ.setdefault("AUTH_JWT_SECRET", "test-secret-key-auth-me-permissions-min-32")
+# /initialize requires the host-minted setup token; pin it for the suite.
+os.environ.setdefault("DEER_FLOW_SETUP_TOKEN", "test-setup-token")
 
 from app.gateway.authz import Permissions  # noqa: E402
 from deerflow.authz.provider import AuthzDecision, AuthzReason  # noqa: E402
@@ -113,7 +115,7 @@ def client(_setup_auth):
 def _initialize_admin(client: TestClient):
     resp = client.post(
         "/api/v1/auth/initialize",
-        json={"email": "admin@example.com", "password": "Str0ng!Pass99"},
+        json={"email": "admin@example.com", "password": "Str0ng!Pass99", "setup_token": "test-setup-token"},
     )
     assert resp.status_code == 201
     return resp

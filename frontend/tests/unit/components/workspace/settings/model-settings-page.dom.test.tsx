@@ -22,8 +22,12 @@ import {
   loadManagedModels,
   loadManagedModelProviders,
   modelDraft,
+  resetConfigModel,
+  saveConfigModel,
   saveManagedModel,
+  testConfigModel,
   testManagedModel,
+  type ConfigModel,
   type ManagedModel,
 } from "@/core/models/management";
 import {
@@ -44,6 +48,9 @@ rs.mock("@/core/models/management", () => ({
   loadManagedModelProviders: rs.fn(),
   saveManagedModel: rs.fn(),
   testManagedModel: rs.fn(),
+  saveConfigModel: rs.fn(),
+  testConfigModel: rs.fn(),
+  resetConfigModel: rs.fn(),
 }));
 rs.mock("@/core/models/personal-models", () => ({
   loadPersonalModels: rs.fn(),
@@ -70,6 +77,23 @@ const personalEntry: ManagedModel = {
   display_name: "Personal Custom",
   source: "personal",
   revision: "p1",
+};
+/** A model declared in config.yaml: the console edits it as a patch. */
+const configEntry: ConfigModel = {
+  name: "glm-5.3-flash",
+  display_name: "GLM-5.3-Flash",
+  model: "glm-5.3-flash",
+  source: "config",
+  editable: true,
+  overridden: false,
+  revision: null,
+  enabled: true,
+  provider: "config",
+  base_url: "https://gateway.example.com/v1",
+  has_api_key: true,
+  context_window: 1000000,
+  max_tokens: 131072,
+  supports_vision: true,
 };
 const auth = (role: "admin" | "user") =>
   ({ user: { id: "admin-id", system_role: role } }) as ReturnType<
@@ -152,7 +176,11 @@ function mount(withPicker = false, scope: "shared" | "personal" = "shared") {
   });
   render(
     <QueryClientProvider client={client}>
-      {scope === "personal" ? <PersonalModelSettingsPage /> : <ModelSettingsPage />}
+      {scope === "personal" ? (
+        <PersonalModelSettingsPage />
+      ) : (
+        <ModelSettingsPage />
+      )}
       {withPicker && <CurrentModelPicker />}
     </QueryClientProvider>,
   );
@@ -619,4 +647,110 @@ test("deleting a personal model confirms, calls the personal API and refreshes c
   );
   expect(client.getQueryState(["models"])?.isInvalidated).toBe(true);
   confirm.mockRestore();
+});
+
+// ── config.yaml models ─────────────────────────────────────────────────────
+// The file's models are editable and disableable from the same list. The edit is
+// a patch stored beside the catalog, so the dialog shows only the fields the
+// console may change and never rewrites config.yaml.
+
+test("a config.yaml model can be disabled from its row", async () => {
+  rs.mocked(loadManagedModels).mockResolvedValue({ models: [configEntry] });
+  mount();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Disable" }));
+
+  await waitFor(() => expect(saveConfigModel).toHaveBeenCalledTimes(1));
+  // Only `enabled` is sent, so a toggle cannot drop an earlier edit.
+  expect(rs.mocked(saveConfigModel).mock.calls[0]).toEqual([
+    "glm-5.3-flash",
+    {
+      config: { name: "glm-5.3-flash", enabled: false },
+      expected_revision: null,
+    },
+  ]);
+});
+
+test("editing a config.yaml model posts a patch and keeps the key untouched", async () => {
+  rs.mocked(loadManagedModels).mockResolvedValue({
+    models: [{ ...configEntry, overridden: true, revision: "c1" }],
+  });
+  mount();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Edit model" }));
+  expect(screen.getByLabelText<HTMLInputElement>("Model ID").value).toBe(
+    "glm-5.3-flash",
+  );
+  fireEvent.change(screen.getByLabelText("Display name"), {
+    target: { value: "GLM Flash" },
+  });
+  fireEvent.change(screen.getByLabelText("Base URL"), {
+    target: { value: "https://other.example.com/v1/chat/completions" },
+  });
+  fireEvent.blur(screen.getByLabelText("Base URL"));
+  expect(screen.getByLabelText<HTMLInputElement>("Base URL").value).toBe(
+    "https://other.example.com/v1",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saveConfigModel).toHaveBeenCalledTimes(1));
+  const [name, body] = rs.mocked(saveConfigModel).mock.calls[0]!;
+  expect(name).toBe("glm-5.3-flash");
+  expect(body).toMatchObject({
+    config: {
+      name: "glm-5.3-flash",
+      enabled: true,
+      display_name: "GLM Flash",
+      model: "glm-5.3-flash",
+      base_url: "https://other.example.com/v1",
+    },
+    expected_revision: "c1",
+  });
+  expect(body.config).not.toHaveProperty("api_key");
+  expect(saveManagedModel).not.toHaveBeenCalled();
+});
+
+test("reset discards the stored edits of a config.yaml model", async () => {
+  rs.mocked(loadManagedModels).mockResolvedValue({
+    models: [{ ...configEntry, overridden: true, revision: "c1" }],
+  });
+  rs.mocked(resetConfigModel).mockResolvedValue({ ...configEntry });
+  const confirm = rs.spyOn(window, "confirm").mockReturnValue(true);
+  mount();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Edit model" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Reset to server configuration" }),
+  );
+
+  await waitFor(() =>
+    expect(resetConfigModel).toHaveBeenCalledWith("glm-5.3-flash"),
+  );
+  expect(saveConfigModel).not.toHaveBeenCalled();
+  confirm.mockRestore();
+});
+
+test("testing a config.yaml model probes the draft without saving", async () => {
+  rs.mocked(loadManagedModels).mockResolvedValue({
+    models: [{ ...configEntry, overridden: true, revision: "c1" }],
+  });
+  rs.mocked(testConfigModel).mockResolvedValue({
+    ok: true,
+    message: "success",
+  });
+  mount();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Edit model" }));
+  fireEvent.change(screen.getByLabelText("Model ID"), {
+    target: { value: "draft-model" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+
+  expect(await screen.findByText(enUS.settings.models.success)).toBeTruthy();
+  expect(rs.mocked(testConfigModel).mock.calls[0]?.[0]).toBe("glm-5.3-flash");
+  expect(rs.mocked(testConfigModel).mock.calls[0]?.[1]).toMatchObject({
+    config: { model: "draft-model" },
+    expected_revision: "c1",
+  });
+  expect(saveConfigModel).not.toHaveBeenCalled();
 });

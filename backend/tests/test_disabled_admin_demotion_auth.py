@@ -26,6 +26,7 @@ def auth_app(monkeypatch, tmp_path):
     monkeypatch.setenv("DEER_FLOW_EXTENSIONS_CONFIG_PATH", str(extensions_path))
     monkeypatch.setenv("DEER_FLOW_HOME", str(tmp_path / "runtime"))
     monkeypatch.setenv("DEER_FLOW_AUTH_DISABLED", "0")
+    monkeypatch.setenv("DEER_FLOW_SETUP_TOKEN", "test-setup-token")
     monkeypatch.setattr(auth_config, "_auth_config", auth_config.AuthConfig(jwt_secret="disabled-admin-regression-secret-at-least-32"))
     monkeypatch.setattr(deps, "_cached_repo", None)
     monkeypatch.setattr(deps, "_cached_local_provider", None)
@@ -65,7 +66,7 @@ def test_disabled_admin_demotion_preserves_session_authorization(auth_app, reena
     target = TestClient(auth_app)
     anonymous = TestClient(auth_app)
     try:
-        first = admin.post("/api/v1/auth/initialize", json={"email": "admin@example.com", "password": "Adm1n!Pass99"})
+        first = admin.post("/api/v1/auth/initialize", json={"email": "admin@example.com", "password": "Adm1n!Pass99", "setup_token": "test-setup-token"})
         assert first.status_code == 201
         registered = target.post("/api/v1/auth/register", json={"email": "target@example.com", "password": "Us3r!Pass99"})
         assert registered.status_code == 201

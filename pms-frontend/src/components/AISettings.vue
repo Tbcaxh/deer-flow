@@ -1,0 +1,10 @@
+<script setup lang="ts">
+import {ref,onMounted} from 'vue';import {api,run} from '../api';
+interface Config{base_url:string;model:string;key_configured:boolean;enabled:boolean;revision:string}
+const config=ref<Config>({base_url:'https://open.bigmodel.cn/api/paas/v4',model:'glm-5.3-flash',key_configured:false,enabled:false,revision:''}),key=ref(''),busy=ref(false),tested=ref('');
+async function load(){config.value=await api<Config>('/settings/ai');}
+onMounted(()=>run(load));
+async function save(){busy.value=true;await run(async()=>{config.value=await api<Config>('/settings/ai','PATCH',{base_url:config.value!.base_url,model:config.value!.model,enabled:config.value!.enabled,revision:config.value!.revision,api_key:key.value});key.value='';tested.value='';},'AI配置已保存');busy.value=false;}
+async function test(){busy.value=true;await run(async()=>{const result=await api<{ok:boolean;model:string}>('/settings/ai/test','POST',{});tested.value='连接成功 · '+result.model;});busy.value=false;}
+</script>
+<template><section v-if="config" class="panel"><div class="section-head"><h3>AI助手</h3><el-switch v-model="config.enabled" active-text="启用" aria-label="启用AI助手"/></div><el-form label-position="top"><el-form-item label="API基础地址"><el-input v-model="config.base_url" aria-label="AI接口地址" placeholder="https://open.bigmodel.cn/api/paas/v4"/></el-form-item><el-form-item label="模型"><el-input v-model="config.model" aria-label="AI模型"/></el-form-item><el-form-item label="API密钥"><el-input v-model="key" type="password" autocomplete="new-password" aria-label="AI密钥" :placeholder="config.key_configured?'已配置，留空保持原密钥':'请输入API密钥'"/><small class="hint">密钥仅保存在服务器，不回显、不发给普通用户。</small></el-form-item></el-form><p class="hint">安全规则：只读分析；无删除、复制、文件下载或批量导出能力；按调用人的实时数据权限筛选；每人同时1项、每10分钟12次、每日100次。连接测试只发送测试文字，不发送项目数据。</p><div class="toolbar"><el-button type="primary" :loading="busy" @click="save">保存AI配置</el-button><el-button :disabled="busy||!config.key_configured" @click="test">测试AI连接</el-button><span v-if="tested" class="hint">{{tested}}</span></div></section></template>

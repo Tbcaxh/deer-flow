@@ -39,6 +39,31 @@ entry with the key `pms` and their own token. Renaming that entry is allowed but
 moves it out of the tools' lookup: they then report "not configured" until an
 entry named `pms` exists again.
 
+### Confirm PMS writes in chat
+
+For a deployment with the PMS tools registered, set the following in the
+operator-owned `config.yaml` to require confirmation for every create or update.
+This example leaves other tools on the deployment's existing unreviewed path.
+
+```yaml
+hitl_approval:
+  enabled: true
+  review_unknown_tools: false
+  always_ask_tools: [pms_create_task, pms_update_task]
+```
+
+`pms_query_tasks` and `pms_get_task` remain available without approval under this
+policy. The chat card shows the project, title and submitted fields for a new
+task, or the task ID, optional version and proposed new values for an update.
+PMS resolves omitted creation defaults at execution time. If an update omits
+the version, the existing tool reads it after confirmation. Rich-text values
+appear as literal text in the preview.
+
+Confirming resumes the exact pending write using the current account's PMS
+credential. Rejecting skips the write. To change a pending write, reject it
+and ask for the revised operation in chat. PMS still checks permissions and
+validates the write when it receives it.
+
 The manual CLI in `skills/custom/pms/scripts/pms.py` still accepts `--token`,
 `PMS_TOKEN`, `PMS_TOKEN_FILE` and `~/.pms/token` for operators debugging outside
 the agent. Those paths are not used by the tools the agent calls.

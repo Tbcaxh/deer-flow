@@ -9,11 +9,13 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from app.gateway.deps import require_admin_user
-from app.gateway.model_probe import run_probe
+from app.gateway.model_probe import run_config_probe, run_probe
 from app.gateway.persistent_writes import run_drained_write
-from deerflow.config.app_config import get_app_config
+from deerflow.config.app_config import AppConfig, get_app_config
+from deerflow.config.config_model_overrides import ConfigModelOverride, ConfigModelOverrideStore, config_model_public, effective_config_model, merge_config_patch
 from deerflow.config.managed_model_providers import PROVIDERS
 from deerflow.config.managed_models import ManagedModel, ManagedModelInputError, ManagedModelStore, retained_api_key
+from deerflow.config.model_config import ModelConfig
 
 logger = logging.getLogger(__name__)
 
@@ -52,14 +54,29 @@ class SaveModelRequest(BaseModel):
         return value
 
 
+def _yaml_models(config: AppConfig) -> list[ModelConfig]:
+    """The file's own models, before console patches are folded in.
+
+    The console lists what ``config.yaml`` declares — including an entry a patch
+    disabled or edited — because a model missing from the list could never be
+    re-enabled there. A snapshot with no overlay layer at all never sets the
+    private index, so it falls back to its own model list.
+    """
+    if config._yaml_models:
+        return list(config._yaml_models)
+    return [item for item in config.models if item.name not in config._managed_model_names]
+
+
 def _catalog():
     config = get_app_config()
-    yaml_models = [item for item in config.models if item.name not in config._managed_model_names]
+    yaml_models = _yaml_models(config)
     yaml_names = {item.name for item in yaml_models}
-    return {
-        "models": [{"name": item.name, "display_name": item.display_name or item.name, "model": item.model, "source": "config", "enabled": True} for item in yaml_models]
-        + [{**item.public(), "conflict": item.name in yaml_names} for item in ManagedModelStore().list()]
-    }
+    patches = {patch.name: patch for patch in ConfigModelOverrideStore().list()}
+    rows = []
+    for model in yaml_models:
+        patch = patches.get(model.name)
+        rows.append(config_model_public(effective_config_model(model, patch) if patch is not None else model, patch))
+    return {"models": rows + [{**item.public(), "conflict": item.name in yaml_names} for item in ManagedModelStore().list()]}
 
 
 @router.get("/providers")
@@ -79,9 +96,13 @@ async def list_managed_models(request: Request):
 
 def _save(body: SaveModelRequest):
     config = get_app_config()
-    if any(item.name == body.config.name and item.name not in config._managed_model_names for item in config.models):
+    yaml_names = {item.name for item in _yaml_models(config)}
+    if body.config.name in yaml_names:
+        # A YAML name stays reserved even while a patch disables it: the entry is
+        # still the file's model and can be re-enabled, so a managed record must
+        # not take the name and split "which model is this" in two.
         raise HTTPException(409, "This model name is reserved by config.yaml")
-    reserved_names = {item.name for item in config.models if item.name not in config._managed_model_names}
+    reserved_names = yaml_names
     try:
         return ManagedModelStore().save(body.config, expected_revision=body.expected_revision, reserved_names=reserved_names).public()
     except ManagedModelInputError as exc:
@@ -214,7 +235,7 @@ async def discover_models(request: Request, body: ModelConnection):
 
 def _save_import(profile: ManagedModel, connection: ModelConnection):
     config = get_app_config()
-    reserved = {item.name for item in config.models if item.name not in config._managed_model_names}
+    reserved = {item.name for item in _yaml_models(config)}
     source = (connection.saved_model_name, connection.expected_revision) if connection.saved_model_name and connection.expected_revision else None
     try:
         return ManagedModelStore().save(profile, expected_revision=None, reserved_names=reserved, deduplicate=True, expected_source=source).public()
@@ -238,3 +259,114 @@ async def import_model(request: Request, body: ImportModelRequest):
         return {"status": "saved", "model": saved}
     except (OSError, ValueError):
         raise HTTPException(503, "Managed model storage is unavailable") from None
+
+
+# ── Edits to models declared in config.yaml ────────────────────────────────
+# The console edits these too, but the file stays authoritative: an edit is
+# stored as a patch beside the managed catalog and folded onto the YAML profile
+# when the effective snapshot is built (see ``config_model_overrides``). The
+# dialog cannot express a YAML model's ``use:`` adapter, ``extra_body`` or
+# reasoning contract, so replacing the record would break the model instead of
+# editing it; a patch leaves everything the form does not show untouched.
+
+
+class ConfigModelSaveRequest(BaseModel):
+    """The editable projection of one ``config.yaml`` model."""
+
+    model_config = ConfigDict(extra="forbid")
+    config: ConfigModelOverride
+    expected_revision: str | None = None
+
+
+def _config_model(name: str) -> ModelConfig:
+    """The file's entry for *name*; 404 when ``config.yaml`` does not declare it."""
+    for item in _yaml_models(get_app_config()):
+        if item.name == name:
+            return item
+    raise HTTPException(404, "No config.yaml model has this name")
+
+
+def _checked_patch(name: str, body: ConfigModelSaveRequest) -> ConfigModelOverride:
+    if body.config.name != name:
+        raise HTTPException(422, {"code": "model_name_mismatch", "message": "The model name cannot be changed"})
+    return body.config
+
+
+def _save_config_override(name: str, body: ConfigModelSaveRequest) -> dict:
+    model = _config_model(name)
+    patch = _checked_patch(name, body)
+    try:
+        saved = ConfigModelOverrideStore().save(patch, expected_revision=body.expected_revision)
+    except FileExistsError:
+        raise HTTPException(409, "Model changed; reload before saving") from None
+    except FileNotFoundError:
+        raise HTTPException(404, "Model no longer exists") from None
+    except (ValueError, OSError):
+        raise HTTPException(503, "Model storage is unavailable") from None
+    return config_model_public(effective_config_model(model, saved), saved)
+
+
+def _save_config_with_failure_logging(name: str, body: ConfigModelSaveRequest):
+    try:
+        return _save_config_override(name, body)
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            logger.error("Config model override save failed (HTTP %d)", exc.status_code)
+        raise
+    except Exception as exc:
+        # Storage exceptions can contain credentials; retain only the type.
+        logger.error("Config model override save failed (%s)", type(exc).__name__)
+        raise
+
+
+@router.put("/config/{name}")
+async def save_config_model(request: Request, name: str, body: ConfigModelSaveRequest):
+    """Edit or disable a model declared in ``config.yaml`` (admin-only)."""
+    await require_admin_user(request, detail=_ADMIN)
+    return await run_drained_write("Save config model override", _save_config_with_failure_logging, (HTTPException,), name, body)
+
+
+def _reset_config_override(name: str) -> dict:
+    model = _config_model(name)
+    try:
+        ConfigModelOverrideStore().delete(name)
+    except FileNotFoundError:
+        # No patch, so the file's entry already is the effective model.
+        return config_model_public(model, None)
+    except (ValueError, OSError):
+        raise HTTPException(503, "Model storage is unavailable") from None
+    return config_model_public(model, None)
+
+
+@router.delete("/config/{name}")
+async def reset_config_model(request: Request, name: str):
+    """Drop every console edit of one ``config.yaml`` model (admin-only).
+
+    Idempotent by design: the console hides the action once nothing is
+    overridden, so a second call raced against a reload must not report an error.
+    """
+    await require_admin_user(request, detail=_ADMIN)
+    return await run_drained_write("Reset config model override", _reset_config_override, (HTTPException,), name)
+
+
+def _config_probe_target(name: str, body: ConfigModelSaveRequest) -> ModelConfig:
+    model = _config_model(name)
+    patch = _checked_patch(name, body)
+    previous = ConfigModelOverrideStore().get(name)
+    if body.expected_revision is not None and (previous is None or previous.revision != body.expected_revision):
+        raise HTTPException(409, "Model changed; reload before testing")
+    return effective_config_model(model, merge_config_patch(previous, patch))
+
+
+@router.post("/config/{name}/test")
+async def test_config_model(request: Request, name: str, body: ConfigModelSaveRequest):
+    """Probe a config.yaml model with the draft's edits, without saving them."""
+    await require_admin_user(request, detail=_ADMIN)
+    try:
+        profile = await asyncio.to_thread(_config_probe_target, name, body)
+        return await run_config_probe(profile)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # Provider exception strings may contain keys, URLs or response bodies.
+        return {"ok": False, "message": "authentication_failed" if getattr(exc, "status_code", None) in (401, 403) else "connection_failed"}

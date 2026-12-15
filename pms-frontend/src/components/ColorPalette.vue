@@ -1,0 +1,7 @@
+<script setup lang="ts">
+import {palette,colorValue} from '../utils/colors';
+withDefaults(defineProps<{modelValue?:string|null;label?:string;colors?:readonly string[]}>(),{label:'选择颜色',colors:()=>palette});
+const emit=defineEmits<{ 'update:modelValue':[value:string] }>();
+</script>
+<template><div class="color-palette" role="group" :aria-label="label"><button v-for="(color,index) in colors" :key="color" type="button" class="color-chip" :style="{backgroundColor:color}" :class="{selected:colorValue(modelValue||undefined).toLowerCase()===color.toLowerCase()}" :aria-label="label+' '+(index+1)" :title="color" :aria-pressed="colorValue(modelValue||undefined).toLowerCase()===color.toLowerCase()" @click="emit('update:modelValue',color)"><span v-if="colorValue(modelValue||undefined).toLowerCase()===color.toLowerCase()" aria-hidden="true">✓</span></button><el-color-picker :model-value="colorValue(modelValue||undefined)" :predefine="[...colors]" :aria-label="label+'自定义'" @update:model-value="v=>{if(v)emit('update:modelValue',v)}"/></div></template>
+<style scoped>.color-palette{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.color-chip{width:24px;height:24px;border:2px solid transparent;border-radius:50%;cursor:pointer;display:inline-grid;place-items:center;color:white;font-size:15px}.color-chip.selected{outline:2px solid var(--el-color-primary);outline-offset:2px}.color-chip:focus-visible{outline:2px solid var(--el-text-color-primary);outline-offset:3px}</style>

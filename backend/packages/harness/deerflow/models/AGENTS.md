@@ -96,7 +96,8 @@ transport, so they check the payload that DeerFlow sends.
 - **The catalog is two files**: the encrypted catalog and its generated key, under
   `runtime_home()/managed-models`. A backup or a shared deployment needs both. SQL
   storage does not replicate them. A missing key or an invalid catalog fails
-  closed.
+  closed. Console edits of `config.yaml` models live in the same directory
+  (`config-overrides.enc`, same key) and are merged by the same snapshot build.
 - **Managed models are merged after the YAML profiles, and a YAML name wins.** The
   merge happens in `get_app_config()` and `reload_app_config()` only. Runtime-scoped
   and explicitly injected configurations are left as given, and an `AppConfig`

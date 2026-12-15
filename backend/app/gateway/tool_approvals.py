@@ -83,6 +83,8 @@ async def answer_approval(thread_id, run_id, request_id, body, request: Request)
         if decision not in row["payload"]["allowed_decisions"]:
             raise HTTPException(422, "Unsupported approval decision")
         if decision == "edit":
+            if "preview" in action:
+                raise HTTPException(422, "This operation has a read-only preview")
             args, schema = response.get("args"), action.get("args_schema")
             try:
                 if not isinstance(args, dict) or len(canonical_json(args).encode()) > row["payload"].get("max_payload_bytes", 512 * 1024):

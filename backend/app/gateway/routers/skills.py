@@ -50,11 +50,12 @@ from deerflow.runtime.user_context import get_effective_user_id
 from deerflow.skills import Skill
 from deerflow.skills import publishing as skill_publishing
 from deerflow.skills import submissions as skill_submissions
+from deerflow.skills.community_templates import list_skill_templates
 from deerflow.skills.diagnostics import SkillLoadDiagnostic
 from deerflow.skills.export import SkillExportError, build_skill_export, export_manifest
-from deerflow.skills.installer import SkillAlreadyExistsError, SkillSecurityScanError
+from deerflow.skills.installer import SkillAlreadyExistsError, SkillScanWarningsError, SkillSecurityScanError
 from deerflow.skills.mutation_lock import custom_skill_mutation
-from deerflow.skills.security_scanner import scan_skill_content
+from deerflow.skills.security_scanner import SkillReviewUnavailableError, scan_skill_content
 from deerflow.skills.security_static_scanner import (
     StaticFinding,
     StaticScanBlockedError,
@@ -101,6 +102,16 @@ class _BoundedSkillArchiveMultiPartParser(MultiPartParser):
         super().on_part_data(data, start, end)
 
 
+class SkillScanWarningResponse(BaseModel):
+    """One finding the reviewer flagged for the user to confirm."""
+
+    location: str = Field(..., description="Archive-relative path (with line when known) of the flagged item")
+    decision: str = Field(..., description="Reviewer decision: warn or block")
+    reason: str = Field(..., description="Why the reviewer flagged this item")
+    severity: str = Field("HIGH", description="Finding severity: CRITICAL for a block or deterministic critical rule")
+    rule_id: str | None = Field(None, description="SkillScan rule id when the warning came from a deterministic rule")
+
+
 class SkillResponse(BaseModel):
     """Response model for skill information."""
 
@@ -117,12 +128,38 @@ class SkillResponse(BaseModel):
     published_by: str | None = Field(None, description="User id of the administrator who published a managed skill")
     published_at: str | None = Field(None, description="ISO timestamp of the last publication of a managed skill")
     published: bool = Field(default=False, description="Whether a team-shared package with this name exists, even when the caller's own copy shadows it")
+    scan_warnings: list[SkillScanWarningResponse] = Field(
+        default_factory=list,
+        description="Flagged items a human accepted at install time",
+    )
 
 
 class SkillsListResponse(BaseModel):
     """Response model for listing all skills."""
 
     skills: list[SkillResponse]
+
+
+class SkillTemplateResponse(BaseModel):
+    """One community skill template, ready to render as a card.
+
+    ``prompt`` is handed to a new chat verbatim and ``slot`` marks the substring
+    the composer selects, so the caller edits the part the template cannot know
+    instead of rewriting the whole instruction.
+    """
+
+    id: str = Field(..., description="Stable template id used in the chat URL")
+    name: str = Field(..., description="Display name of the template")
+    description: str = Field(..., description="One-line summary of the skill it builds")
+    category: str = Field(..., description="Grouping label shown on the card")
+    skill_name: str = Field(..., description="Name the generated skill is expected to have")
+    prompt: str = Field(..., description="Instruction prefilled into the composer")
+    slot: str = Field(..., description="Substring of prompt the composer selects for editing")
+    installed: bool = Field(default=False, description="Whether a skill with skill_name is already visible to the caller")
+
+
+class SkillTemplatesResponse(BaseModel):
+    templates: list[SkillTemplateResponse]
 
 
 class SkillDiagnosticsResponse(BaseModel):
@@ -140,6 +177,10 @@ class SkillInstallRequest(BaseModel):
 
     thread_id: ThreadId = Field(..., description="The thread ID where the .skill file is located")
     path: str = Field(..., description="Virtual path to the .skill file (e.g., mnt/user-data/outputs/my-skill.skill)")
+    accept_warnings: bool = Field(
+        default=False,
+        description="Install even though the security review flagged executable files. The first attempt answers 409 with those files.",
+    )
 
 
 class SkillInstallResponse(BaseModel):
@@ -148,6 +189,10 @@ class SkillInstallResponse(BaseModel):
     success: bool = Field(..., description="Whether the installation was successful")
     skill_name: str = Field(..., description="Name of the installed skill")
     message: str = Field(..., description="Installation result message")
+    scan_warnings: list[SkillScanWarningResponse] = Field(
+        default_factory=list,
+        description="Flagged items the caller accepted for this install",
+    )
 
 
 class SkillReloadResponse(BaseModel):
@@ -264,7 +309,21 @@ class SkillSubmissionRejectRequest(BaseModel):
 # agent's skill_manage tool holds as well.
 
 
-def _skill_to_response(skill: Skill) -> SkillResponse:
+def _read_scan_warnings_map(skills: list[Skill]) -> dict[str, list[dict[str, str]]]:
+    """Read accepted-warning sidecars for the caller's own skills, off the loop."""
+    from deerflow.skills.installer import read_scan_warnings
+
+    found: dict[str, list[dict[str, str]]] = {}
+    for skill in skills:
+        if skill.category not in {SkillCategory.CUSTOM, SkillCategory.LEGACY}:
+            continue
+        warnings = read_scan_warnings(skill.skill_dir)
+        if warnings:
+            found[skill.name] = warnings
+    return found
+
+
+def _skill_to_response(skill: Skill, *, scan_warnings: list[dict[str, str]] | None = None) -> SkillResponse:
     """Convert a Skill object to a SkillResponse."""
     is_public = skill.category == SkillCategory.PUBLIC
     return SkillResponse(
@@ -278,6 +337,7 @@ def _skill_to_response(skill: Skill) -> SkillResponse:
         published_by=skill.published_by if is_public else None,
         published_at=skill.published_at if is_public else None,
         published=skill.published,
+        scan_warnings=[SkillScanWarningResponse(**warning) for warning in (scan_warnings or [])],
     )
 
 
@@ -483,12 +543,12 @@ async def _parse_skill_archive_form(request: Request) -> FormData:
     return await parser.parse()
 
 
-async def _install_skill_archive(archive_path: Path, config: AppConfig) -> SkillInstallResponse:
+async def _install_skill_archive(archive_path: Path, config: AppConfig, *, accept_warnings: bool = False) -> SkillInstallResponse:
     async def _persist_install() -> SkillInstallResponse:
         # A cold user-scoped storage resolves the project root and builds
         # absolute paths on construction: blocking filesystem IO.
         storage = await asyncio.to_thread(_get_user_skill_storage, config)
-        result = await storage.ainstall_skill_from_archive(archive_path)
+        result = await storage.ainstall_skill_from_archive(archive_path, accept_warnings=accept_warnings)
         # The install, its prompt-cache refresh and the shared reset marker
         # settle as one drained unit: a cancelled caller must not leave the
         # freshly installed skill absent from (or a stale one still present in)
@@ -511,6 +571,24 @@ async def _install_skill_archive(archive_path: Path, config: AppConfig) -> Skill
         raise HTTPException(status_code=404, detail=str(e)) from e
     except SkillAlreadyExistsError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
+    except SkillReviewUnavailableError as e:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "skill_review_unavailable", "message": "Skill security review is unavailable or timed out. Check the review model and try again."},
+        ) from e
+    except SkillScanWarningsError as e:
+        # Not a rejection: the caller may resend with accept_warnings=true once a
+        # human has read the flagged files. A 400 would read as "malformed package"
+        # and leave no way forward, which is what made marketplace packages fail.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "skill_scan_warnings",
+                "message": str(e),
+                "skill_name": e.skill_name,
+                "warnings": [warning.as_dict() for warning in e.warnings],
+            },
+        ) from e
     except SkillSecurityScanError as e:
         if e.findings:
             raise HTTPException(
@@ -592,7 +670,35 @@ async def list_skills(request: Request, config: AppConfig = Depends(get_config))
 
     visible_skills = await _filter_visible_skills(request, config, skills)
 
-    return SkillsListResponse(skills=[_skill_to_response(skill) for skill in visible_skills])
+    scan_warnings_by_name = await asyncio.to_thread(_read_scan_warnings_map, visible_skills)
+    return SkillsListResponse(skills=[_skill_to_response(skill, scan_warnings=scan_warnings_by_name.get(skill.name)) for skill in visible_skills])
+
+
+@router.get(
+    "/skills/community/templates",
+    response_model=SkillTemplatesResponse,
+    summary="List Community Skill Templates",
+    description=(
+        "Return the built-in skill templates shown in the community tab. A template is a prepared "
+        "prompt, not an installable package: adding one opens a new chat with that prompt so the agent "
+        "can build the skill through skill-creator. ``installed`` is true when a skill with the "
+        "template's declared name is already visible to the caller."
+    ),
+)
+async def list_community_skill_templates(request: Request, config: AppConfig = Depends(get_config)) -> SkillTemplatesResponse:
+    # Reading the catalog is not a mutation and holds no lock. The installed
+    # probe walks the caller's skill tree, so it runs off the loop like every
+    # other skill listing.
+    await get_current_user_from_request(request)
+    templates = list_skill_templates()
+    try:
+        installed = {skill.name for skill in await asyncio.to_thread(_load_user_skills, config)}
+    except Exception as e:
+        # A failed probe must not take the catalog down with it: reporting
+        # "nothing installed" is recoverable, an empty community tab is not.
+        logger.warning("Could not resolve installed skills for the template catalog: %s", e)
+        installed = set()
+    return SkillTemplatesResponse(templates=[SkillTemplateResponse(**template, installed=template["skill_name"] in installed) for template in templates])
 
 
 @router.post(
@@ -618,7 +724,7 @@ async def install_skill(request: Request, body: SkillInstallRequest, config: App
         raise HTTPException(status_code=404, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return await _install_skill_archive(skill_file_path, config)
+    return await _install_skill_archive(skill_file_path, config, accept_warnings=body.accept_warnings)
 
 
 @router.post(
@@ -643,6 +749,7 @@ async def install_skill(request: Request, body: SkillInstallRequest, config: App
 )
 async def upload_and_install_skill(
     request: Request,
+    accept_warnings: bool = False,
     config: AppConfig = Depends(get_config),
 ) -> SkillInstallResponse:
     # Same per-user write as /skills/install: every signed-in user installs into
@@ -664,7 +771,7 @@ async def upload_and_install_skill(
 
         await archive.seek(0)
         temporary_path = await asyncio.to_thread(_copy_uploaded_skill_archive, archive.file)
-        return await _install_skill_archive(temporary_path, config)
+        return await _install_skill_archive(temporary_path, config, accept_warnings=accept_warnings)
     except _SkillArchiveUploadTooLargeError as e:
         raise HTTPException(status_code=413, detail=e.message) from e
     except MultiPartException as e:

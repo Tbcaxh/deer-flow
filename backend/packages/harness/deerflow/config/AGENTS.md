@@ -87,3 +87,16 @@ When you add or rename a field, update `config.example.yaml` and raise its
   only, and no run context can override them.
 - **A knowledge scope narrows; it does not authorize.** Retrieval still checks
   the operator allowlist.
+
+## Console edits to `config.yaml` models
+
+- **`config_model_overrides.py` stores a patch, never a replacement.** It lives in
+  `managed-models/config-overrides.enc` and is folded onto the YAML `ModelConfig`
+  in `merge_managed_models`. Replacing the record would drop `use:`, `extra_body`
+  and the reasoning contract, which the console form cannot express.
+- **A patch merges on save.** The row's enable/disable sends only `enabled`, so
+  absent fields must keep what was stored; dropping them is the reset endpoint.
+  `None` means "the file's value", an absent key keeps the stored one and an
+  empty key falls back to the file's.
+- **A disabled file model is dropped from the snapshot, not from the list.** The
+  console reads `AppConfig._yaml_models` so it can still re-enable the entry.

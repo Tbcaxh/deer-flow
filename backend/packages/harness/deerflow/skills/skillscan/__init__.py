@@ -9,6 +9,8 @@ from deerflow.skills.skillscan.models import (
     StaticScannerError,
 )
 from deerflow.skills.skillscan.orchestrator import (
+    INSTALL_WAIVABLE_RULES,
+    NON_WAIVABLE_INSTALL_RULES,
     RULES,
     enforce_static_scan,
     format_static_findings,
@@ -18,6 +20,8 @@ from deerflow.skills.skillscan.orchestrator import (
 )
 
 __all__ = [
+    "INSTALL_WAIVABLE_RULES",
+    "NON_WAIVABLE_INSTALL_RULES",
     "RULES",
     "FindingSeverity",
     "RuleSpec",

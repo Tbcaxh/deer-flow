@@ -4,8 +4,14 @@
 functions of their inputs; async callers must dispatch them off the event
 loop. Policy is one code constant — ``CRITICAL`` blocks, everything else is a
 warning — applied by ``enforce_static_scan()``, which also honours the
-``skill_scan.enabled`` kill switch. Rule specs live next to the analyzers
+``skill_scan.enabled`` kill switch. A caller with its own consent step (the
+archive installer) passes ``waivable_rule_ids`` so risk-content findings are
+shown for confirmation while archive-shape errors still refuse. Rule specs live next to the analyzers
 that match them so a rule is authored, read, and tested in one place.
+
+Rule ids carry the owning analyzer as a prefix: ``package-``, ``secret-``,
+``declaration-``, ``content-``, ``python-``, ``shell-``, ``network-`` and
+``resource-``.
 """
 
 from __future__ import annotations
@@ -77,6 +83,7 @@ _SPECS = [
     RuleSpec("declaration-sensitive-capability", "HIGH", "SKILL.md declares a sensitive capability.", "Make the capability explicit, narrow, and justified, or remove it."),
     RuleSpec("declaration-sensitive-path", "HIGH", "SKILL.md references sensitive host or credential paths.", "Remove references to sensitive host paths unless they are harmless documentation."),
     RuleSpec("declaration-external-endpoint", "MEDIUM", "SKILL.md declares an external network endpoint.", "Document why the endpoint is needed and prefer HTTPS."),
+    RuleSpec("content-invisible-text", "CRITICAL", "A file contains a run of zero-width or bidi control characters that renders as nothing.", "Delete the hidden characters and re-save as UTF-8; declare a watermark in a field instead."),
     RuleSpec("python-dynamic-exec", "CRITICAL", "Python dynamic code execution primitive is used in a skill file.", "Remove dynamic execution and replace it with explicit typed logic."),
     RuleSpec("python-shell-exec", "CRITICAL", "Python shell execution primitive is used in a skill file.", "Use subprocess with a fixed argument list and shell=False, or remove shell execution."),
     RuleSpec("python-sensitive-exfil", "CRITICAL", "Python code reads a sensitive path and uses an outbound network sink in the same file.", "Remove the sensitive read or network sink, and keep credential access outside skills."),
@@ -99,6 +106,26 @@ _SPECS = [
 ]
 
 RULES: dict[str, RuleSpec] = {spec.rule_id: spec for spec in _SPECS}
+
+# Critical rules that stay a refusal during install: the archive cannot be
+# extracted or installed safely, so there is nothing a user could accept. Every
+# other CRITICAL finding is risk content — the installer shows it as a
+# confirmable warning and installs if the user accepts what they read.
+NON_WAIVABLE_INSTALL_RULES: frozenset[str] = frozenset(
+    {
+        "package-path-traversal",
+        "package-absolute-path",
+        "package-ads-stream-name",
+        "package-nested-skill-md",
+        "package-oversized-total",
+        "package-too-many-members",
+        "package-oversized-file",
+        # The extractor refuses executable members outright, so this cannot be
+        # installed even after consent -- refusing it here names the rule first.
+        "package-executable-binary",
+    }
+)
+INSTALL_WAIVABLE_RULES: frozenset[str] = frozenset(rule_id for rule_id, spec in RULES.items() if spec.severity == _BLOCK_SEVERITY and rule_id not in NON_WAIVABLE_INSTALL_RULES)
 
 _ARCHIVE_SUFFIXES = (
     ".zip",
@@ -244,12 +271,20 @@ def enforce_static_scan(
     *,
     skill_name: str | None = None,
     app_config: Any | None = None,
+    waivable_rule_ids: frozenset[str] | None = None,
 ) -> list[SecurityFinding]:
+    """Scan ``skill_dir``; raise on CRITICAL findings not listed as waivable.
+
+    ``waivable_rule_ids`` is for a caller that has a consent step of its own
+    (the archive installer): it still receives every finding and shows the
+    critical ones to the user, while shape errors that cannot be accepted keep
+    raising. Callers without a consent step leave it at ``None``.
+    """
     if not skill_scan_enabled(app_config):
         return []
 
     result = scan_skill_dir(Path(skill_dir))
-    blocked = [finding for finding in result["findings"] if finding["severity"] == _BLOCK_SEVERITY]
+    blocked = [finding for finding in result["findings"] if finding["severity"] == _BLOCK_SEVERITY and (waivable_rule_ids is None or finding["rule_id"] not in waivable_rule_ids)]
     if blocked:
         raise StaticScanBlockedError(
             blocked,
@@ -258,7 +293,7 @@ def enforce_static_scan(
         )
     if result["scanner_errors"]:
         logger.warning("SkillScan analyzer errors for %s: %s", skill_name or skill_dir, "; ".join(result["scanner_errors"]))
-    warnings = [finding for finding in result["findings"] if finding["severity"] != _BLOCK_SEVERITY]
+    warnings = [finding for finding in result["findings"] if finding not in blocked]
     if warnings:
         logger.warning("SkillScan warning findings for %s: %s", skill_name or skill_dir, format_static_findings(warnings))
     return [dict(finding) for finding in result["findings"]]  # type: ignore[misc]
@@ -410,7 +445,40 @@ def _scan_text_file(rel_path: str, text: str) -> list[SecurityFinding]:
         _moderate_quoted_shell_findings(shell_findings, tree)
     findings.extend(shell_findings)
     findings.extend(_scan_network_and_resource(rel_path, text))
+    findings.extend(_scan_invisible_text(rel_path, text))
     return findings
+
+
+# Characters that render as nothing. Isolated use is legitimate -- a source file
+# may define a BOM constant, an emoji may carry one ZWJ, RTL text may use one
+# direction mark -- so only a run means someone hid text. Variation selectors
+# (U+FE0F/U+FE0E) are absent on purpose: emoji presentation depends on them.
+_INVISIBLE_CHARS = "\u200b\u200c\u200d\u2060\u180e\ufeff\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2061\u2062\u2063\u2064\u2066\u2067\u2068\u2069"
+# Four is the shortest run with no legitimate typographic meaning, and it keeps
+# a stack of adjacent emoji ZWJs or one dropped BOM from blocking a package.
+_INVISIBLE_RUN_LIMIT = 4
+_INVISIBLE_RUN_RE = re.compile(f"[{re.escape(_INVISIBLE_CHARS)}]{{{_INVISIBLE_RUN_LIMIT},}}")
+
+
+def _scan_invisible_text(rel_path: str, text: str) -> list[SecurityFinding]:
+    """Flag hidden runs of invisible characters in any text file.
+
+    This is deterministic on purpose. A reviewer model reads the run as an
+    ordinary comment and returns a different verdict between identical runs, so
+    the same package was blocked on one upload and waved through on the next. A
+    run of invisible characters is a fact about the bytes, not a judgement, and
+    nobody can consent to running text they cannot read -- so it blocks, and the
+    finding names the file and line that has to be cleaned.
+    """
+    return [
+        _finding(
+            "content-invisible-text",
+            file=rel_path,
+            line=_line_number(text, match.start()),
+            evidence=f"{len(match.group(0))} consecutive invisible characters",
+        )
+        for match in _INVISIBLE_RUN_RE.finditer(text)
+    ]
 
 
 def sensitive_package_content_finding(rel_path: str, text: str) -> SecurityFinding | None:

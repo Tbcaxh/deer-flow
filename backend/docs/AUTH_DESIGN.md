@@ -88,18 +88,32 @@ enum UserScope:
 
 ### 首次初始化
 
-首次启动时，如果没有 admin，服务不会自动创建账号，只记录日志提示访问 `/setup`。
+首次启动（尚未初始化）时，服务不会自动创建账号，只生成 setup token 并记录日志提示访问 `/setup`。
 
 流程：
 
 1. 用户访问 `/setup`。
-2. 前端调用 `GET /api/v1/auth/setup-status`。
+2. 前端调用 `GET /api/v1/auth/setup-status`，其 `needs_setup` 来自持久化的初始化标记（`system_state.admin_initialized`），而不是「当前有几个 admin」。
 3. 如果返回 `{"needs_setup": true}`，前端展示创建 admin 表单。
-4. 表单提交 `POST /api/v1/auth/initialize`。
-5. 服务端确认当前没有 admin，创建 `system_role="admin"`、`needs_setup=false` 的用户。
+4. 表单提交 `POST /api/v1/auth/initialize`，请求体必须带 `setup_token`。
+5. 服务端校验 token、确认尚未初始化，创建 `system_role="admin"`、`needs_setup=false` 的用户，并在**同一个事务**里写入 `admin_initialized` 标记。
 6. 服务端设置 `access_token` HttpOnly cookie，用户进入 workspace。
 
-`/api/v1/auth/initialize` 只在没有 admin 时可用。并发初始化由存储层的原子认领兜底：admin 计数与插入在同一个事务内完成，且写入先被串行化（SQLite 使用 `BEGIN IMMEDIATE`，PostgreSQL 使用事务级 advisory lock），因此同时到达的两个首次初始化请求不会都看到空系统，失败方返回 409。邮箱唯一约束只覆盖相同邮箱的重复提交，无法阻止两个不同邮箱同时成为 admin。
+**为什么需要 `setup_token`**：该端点没有账号可认证，只凭「还没有 admin」放行就等于先到先得——新部署上任何先扫到端口的人都能成为管理员。token 由宿主机生成，只有能读到宿主机的人才能认领：
+
+- 启动时若不存在 admin，`_ensure_admin_user` 调用 `auth/setup_token.py::ensure_token()` 生成，写入 `{base_dir}/setup_token.txt`（`0600`），日志只打印**路径**，不打印 token 本身。
+- 运维也可以用环境变量 `DEER_FLOW_SETUP_TOKEN` 固定该值（容器、IaC、多副本场景）。
+- 校验用 `secrets.compare_digest`；失败返回 `403 setup_token_invalid`，并计入与登录共享的按 IP 锁定预算（该锁定是尽力而为：token 有 256 bit 熵，存储不可用时不会让正确安装变成 500）。
+- 首个 admin 创建成功后 token 文件被删除。已恢复/拷贝回来的数据库因此不会因为一个旧 token 而可被认领。
+
+**为什么还要持久化初始化标记（`system_state`）**：`count_admin_users() == 0` 描述的是「此刻有没有 admin」，是一个会回退的条件——手改数据库、恢复旧备份、某个 bug 删掉最后一个 admin 之后，它会重新变成 0，未认证的 setup 端点就重新打开（此时只剩 setup token 一道门）。「曾经完成过初始化」是历史事实，一旦为真就不应再变假：
+
+- 标记在 `create_first_admin` 的同一事务内写入（与 admin 行一起提交或一起回滚），崩溃不会留下「有 admin 但没标记」的状态。
+- `/setup-status`、`/initialize`、启动时的 `_ensure_admin_user` 都读这个标记；已初始化后，即使管理员全部丢失，Web setup 仍然关闭（`needs_setup=false`，`/initialize` 返回 409），只能从宿主机用 `reset_admin --create` 恢复。
+- 升级已有部署时迁移 `0070_system_state` 会为「已存在 admin」的库回填标记；读取时若发现无标记但存在 admin，也会一次性补写（自愈老库/手工种子库）。
+- 标记存在应用数据库里，随备份一起走：恢复快照也恢复这个决定。
+
+`/api/v1/auth/initialize` 只在尚未初始化时可用。并发初始化由存储层的原子认领兜底：初始化标记检查、admin 插入与标记写入在同一个事务内完成，且写入先被串行化（SQLite 使用 `BEGIN IMMEDIATE`，PostgreSQL 使用事务级 advisory lock），因此同时到达的两个首次初始化请求不会都看到空系统，失败方返回 409。邮箱唯一约束只覆盖相同邮箱的重复提交，无法阻止两个不同邮箱同时成为 admin。
 
 ### 普通登录
 
@@ -116,7 +130,7 @@ enum UserScope:
 
 `POST /api/v1/auth/register` 创建普通 `user`，并自动登录。
 
-当前实现允许在没有 admin 时注册普通用户，但 `setup-status` 仍会返回 `needs_setup=true`，因为 admin 仍不存在。这是当前产品策略边界：如果后续要求“必须先初始化 admin 才能注册普通用户”，需要在 `/register` 增加 admin-exists gate。
+当前实现允许在尚未初始化时注册普通用户，`setup-status` 仍返回 `needs_setup=true`（尚未初始化）。这是当前产品策略边界：如果后续要求“必须先初始化 admin 才能注册普通用户”，需要在 `/register` 增加 initialization gate。
 
 ### 改密码与 reset setup
 
@@ -136,9 +150,12 @@ enum UserScope:
 - 更新密码 hash。
 - `token_version += 1`。
 - 设置 `needs_setup=true`。
+- 若账号处于 `disabled`，一并重新启用——密码再新，被停用的账号也登不进去。
 - 写入 `.deer-flow/admin_initial_credentials.txt`，权限 `0600`。
 
 命令行只输出凭据文件路径，不输出明文密码。
+
+`--create --email <address>` 是**管理员全部丢失后的唯一恢复路径**：部署一旦初始化过，Web setup 就永久关闭（`system_state.admin_initialized`），即使 admin 行为零也不会重新打开；直接改库容易漏掉 `token_version` 等字段。该开关走 `create_first_admin` 的原子认领，因此只在真的没有 admin 时成功：已有 admin 会明确报错并提示改用不带 `--create` 的重置。新建的 admin 带 `needs_setup=true`，首次登录必须自己设密码，凭据文件 label 为 `created`。
 
 ## HTTP 认证边界
 

@@ -165,6 +165,8 @@ class ToolApprovalMiddleware(AgentMiddleware):
     def _payload(self, plan: dict, context: dict) -> dict:
         action = {key: plan[key] for key in ("request_id", "tool_call_id", "tool_name", "args", "fingerprint", "reason")}
         action.update(args_summary=plan["args"], args_schema=plan["descriptor"]["schema"], source=plan["descriptor"]["source"], grant_allowed=plan["grant_allowed"])
+        if "preview" in plan["descriptor"]:
+            action["preview"] = plan["descriptor"]["preview"]
         decisions = ["approve", "reject", "edit"]
         if plan["grant_allowed"]:
             decisions.append("approve_thread")
@@ -192,12 +194,14 @@ class ToolApprovalMiddleware(AgentMiddleware):
             raise ValueError("Unsupported approval decision.")
         if decision == "approve_thread" and not plan["grant_allowed"]:
             raise ValueError("This tool does not support a persistent thread grant.")
+        schema = plan["descriptor"]["schema"]
+        if decision == "edit" and "preview" in plan["descriptor"]:
+            raise ValueError("An operation with a read-only approval preview cannot be edited on resume.")
         args = response.get("args") if decision == "edit" else plan["args"]
         if not isinstance(args, dict):
             raise ValueError("Edited arguments must be a JSON object.")
         if len(canonical_json(args).encode()) > self.policy.max_payload_bytes:
             raise ValueError("Edited arguments exceed the approval size limit.")
-        schema = plan["descriptor"]["schema"]
         Draft202012Validator(schema).validate(args)
         # Injected runtime fields are never editable, even when the provider's
         # public JSON schema permits additional properties.

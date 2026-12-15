@@ -33,6 +33,10 @@ export default function SetupPage() {
   const [email, setEmail] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  // First-boot only: the token minted on the host, which proves this caller is
+  // the operator installing the deployment rather than whoever found the port
+  // first. See backend/app/gateway/auth/setup_token.py.
+  const [setupToken, setSetupToken] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [rememberMe, setRememberMe] = useState(
@@ -95,6 +99,10 @@ export default function SetupPage() {
       setError("Password must be at least 8 characters");
       return;
     }
+    if (!setupToken.trim()) {
+      setError("Paste the setup token from the server to prove this install");
+      return;
+    }
 
     setLoading(true);
     try {
@@ -106,6 +114,7 @@ export default function SetupPage() {
           email: address,
           password: newPassword,
           remember_me: rememberMe,
+          setup_token: setupToken.trim(),
         }),
       });
 
@@ -252,6 +261,25 @@ export default function SetupPage() {
             </p>
           </div>
           <form onSubmit={handleInitAdmin} noValidate className="space-y-2">
+            <div className="flex flex-col space-y-1">
+              <label htmlFor="setupToken" className="text-sm font-medium">
+                Setup token
+              </label>
+              <Input
+                id="setupToken"
+                type="password"
+                autoComplete="off"
+                placeholder="Token from the server"
+                value={setupToken}
+                onChange={(e) => setSetupToken(e.target.value)}
+                required
+              />
+              <p className="text-muted-foreground px-1 text-xs">
+                Printed in the server logs at first boot and stored in{" "}
+                <code>.deer-flow/setup_token.txt</code> (or set{" "}
+                <code>DEER_FLOW_SETUP_TOKEN</code>).
+              </p>
+            </div>
             <div className="flex flex-col space-y-1">
               <label htmlFor="email" className="text-sm font-medium">
                 Email

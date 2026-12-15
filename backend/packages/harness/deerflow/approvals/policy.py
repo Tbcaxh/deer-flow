@@ -44,6 +44,8 @@ def tool_descriptor(tool: Any) -> dict:
 
     schema = tool.tool_call_schema
     schema = schema if isinstance(schema, dict) else schema.model_json_schema()
+    metadata = getattr(tool, "metadata", None) or {}
+    preview = metadata.get("deerflow_approval_preview")
     function = getattr(tool, "func", None) or getattr(tool, "coroutine", None)
     implementations = {name: _callable_implementation(getattr(tool, name, None), set()) for name in ("func", "coroutine") if getattr(tool, name, None) is not None}
     return {
@@ -52,7 +54,8 @@ def tool_descriptor(tool: Any) -> dict:
         "implementation": f"{getattr(function, '__module__', '')}:{getattr(function, '__qualname__', type(tool).__qualname__)}",
         "implementation_digest": digest(implementations) if implementations and all(value is not None for value in implementations.values()) else None,
         "schema": schema,
-        "binding": (getattr(tool, "metadata", None) or {}).get("deerflow_approval_binding"),
+        "binding": metadata.get("deerflow_approval_binding"),
+        **({"preview": preview} if isinstance(preview, dict) else {}),
     }
 
 

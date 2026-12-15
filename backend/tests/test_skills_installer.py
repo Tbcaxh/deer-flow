@@ -1,6 +1,7 @@
 """Tests for deerflow.skills.installer — shared skill installation logic."""
 
 import asyncio
+import json
 import shutil
 import stat
 import threading
@@ -12,6 +13,7 @@ import pytest
 
 from deerflow.skills import installer as installer_mod
 from deerflow.skills.installer import (
+    SkillScanWarningsError,
     SkillSecurityScanError,
     is_symlink_member,
     is_unsafe_zip_member,
@@ -647,12 +649,20 @@ class TestInstallSkillFromArchive:
         monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
         skills_root = tmp_path / "skills"
         storage = _make_storage(skills_root, skill_scan_enabled=static_enabled)
-        with pytest.raises(SkillSecurityScanError, match="sensitive configuration") as error:
+        with pytest.raises(SkillScanWarningsError, match="Kept out of model review") as error:
             storage.install_skill_from_archive(zip_path)
 
         assert value not in str(error.value)
         assert value not in calls
         assert not (skills_root / "custom" / "test-skill").exists()
+
+        # The secret never reaches the reviewer, but a caller who read the warning
+        # may still accept the file as-is.
+        result = storage.install_skill_from_archive(zip_path, accept_warnings=True)
+        assert result["success"] is True
+        assert value not in calls
+        assert value not in str(result)
+        assert result["scan_warnings"]
 
     def test_scans_code_files_anywhere_in_tree(self, tmp_path, monkeypatch):
         zip_path = tmp_path / "test-skill.skill"
@@ -684,7 +694,7 @@ class TestInstallSkillFromArchive:
 
     @pytest.mark.parametrize("rel_path", ["data/helper.dat", "assets/helper"])
     @pytest.mark.parametrize("static_enabled", [True, False])
-    def test_review_of_unmarked_text_can_stop_install(self, tmp_path, monkeypatch, rel_path, static_enabled):
+    def test_review_of_unmarked_text_requires_confirmation(self, tmp_path, monkeypatch, rel_path, static_enabled):
         zip_path = self._make_skill_zip(tmp_path)
         marker = "print('review marker')\n"
         with zipfile.ZipFile(zip_path, "a") as zf:
@@ -699,7 +709,9 @@ class TestInstallSkillFromArchive:
         monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
         skills_root = tmp_path / "skills"
         storage = _make_storage(skills_root, skill_scan_enabled=static_enabled)
-        with pytest.raises(SkillSecurityScanError, match="fixture decision"):
+        # A warn withholds approval; it does not accuse. The install stops only so a
+        # human can read the flagged file, and the error names it.
+        with pytest.raises(SkillScanWarningsError, match="fixture decision"):
             storage.install_skill_from_archive(zip_path)
 
         assert (f"test-skill/{rel_path}", marker, True) in reviewed
@@ -783,7 +795,7 @@ class TestInstallSkillFromArchive:
         assert sniffed == ["tool"]
 
     @pytest.mark.parametrize("rel_path", ["lib/run.py", "hooks/install.jse", "hooks/install.vbe", "assets/setup.hta", "policy/install.sct"])
-    def test_code_file_outside_scripts_warn_prevents_install(self, tmp_path, monkeypatch, rel_path):
+    def test_code_file_outside_scripts_warn_requires_confirmation(self, tmp_path, monkeypatch, rel_path):
         zip_path = tmp_path / "test-skill.skill"
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("test-skill/SKILL.md", "---\nname: test-skill\ndescription: A test skill\n---\n\n# test-skill\n")
@@ -802,9 +814,10 @@ class TestInstallSkillFromArchive:
 
         monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
 
-        with pytest.raises(SkillSecurityScanError, match="rejected executable.*code needs review"):
+        with pytest.raises(SkillScanWarningsError, match="code needs review") as caught:
             get_or_new_skill_storage(skills_path=skills_root).install_skill_from_archive(zip_path)
 
+        assert [warning.location for warning in caught.value.warnings] == [f"test-skill/{rel_path}"]
         assert (f"test-skill/{rel_path}", True) in calls
         assert not (skills_root / "custom" / "test-skill").exists()
 
@@ -917,7 +930,7 @@ class TestInstallSkillFromArchive:
 
         assert not any((skills_root / "custom").iterdir())
 
-    def test_script_warn_prevents_install(self, tmp_path, monkeypatch):
+    def test_script_warn_requires_confirmation(self, tmp_path, monkeypatch):
         zip_path = tmp_path / "test-skill.skill"
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("test-skill/SKILL.md", "---\nname: test-skill\ndescription: A test skill\n---\n\n# test-skill\n")
@@ -932,10 +945,68 @@ class TestInstallSkillFromArchive:
 
         monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
 
-        with pytest.raises(SkillSecurityScanError, match="rejected executable.*script needs review"):
-            get_or_new_skill_storage(skills_path=skills_root).install_skill_from_archive(zip_path)
+        storage = get_or_new_skill_storage(skills_path=skills_root)
+        with pytest.raises(SkillScanWarningsError, match="script needs review") as caught:
+            storage.install_skill_from_archive(zip_path)
 
+        assert [warning.decision for warning in caught.value.warnings] == ["warn"]
         assert not (skills_root / "custom" / "test-skill").exists()
+
+    def test_confirming_a_warning_installs_and_records_it(self, tmp_path, monkeypatch):
+        """The consent path itself: same package, warnings accepted on purpose."""
+        zip_path = tmp_path / "test-skill.skill"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("test-skill/SKILL.md", "---\nname: test-skill\ndescription: A test skill\n---\n\n# test-skill\n")
+            zf.writestr("test-skill/scripts/run.sh", "#!/bin/sh\necho ok\n")
+        skills_root = tmp_path / "skills"
+        skills_root.mkdir()
+
+        async def _scan(*args, executable, **kwargs):
+            if executable:
+                return ScanResult(decision="warn", reason="script needs review")
+            return ScanResult(decision="allow", reason="ok")
+
+        monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
+
+        result = get_or_new_skill_storage(skills_path=skills_root).install_skill_from_archive(zip_path, accept_warnings=True)
+
+        assert result["success"] is True
+        assert result["scan_warnings"] == [{"location": "test-skill/scripts/run.sh", "decision": "warn", "reason": "script needs review", "severity": "HIGH", "rule_id": None}]
+        installed = skills_root / "custom" / "test-skill"
+        assert (installed / "scripts" / "run.sh").is_file()
+        recorded = json.loads((installed / ".scan-warnings.json").read_text(encoding="utf-8"))
+        assert recorded == result["scan_warnings"]
+
+    def test_a_block_is_a_confirmable_critical_warning(self, tmp_path, monkeypatch):
+        """A model block is the highest-severity warning, not an unconditional refusal."""
+        zip_path = tmp_path / "test-skill.skill"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("test-skill/SKILL.md", "---\nname: test-skill\ndescription: A test skill\n---\n\n# test-skill\n")
+            zf.writestr("test-skill/scripts/run.sh", "#!/bin/sh\necho ok\n")
+        skills_root = tmp_path / "skills"
+        skills_root.mkdir()
+
+        async def _scan(*args, executable, **kwargs):
+            if executable:
+                return ScanResult(decision="block", reason="exfiltrates credentials")
+            return ScanResult(decision="allow", reason="ok")
+
+        monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
+        storage = get_or_new_skill_storage(skills_path=skills_root)
+
+        with pytest.raises(SkillScanWarningsError, match="exfiltrates credentials") as caught:
+            storage.install_skill_from_archive(zip_path)
+
+        assert caught.value.warnings[0].decision == "block"
+        assert caught.value.warnings[0].severity == "CRITICAL"
+        assert not (skills_root / "custom" / "test-skill").exists()
+
+        result = storage.install_skill_from_archive(zip_path, accept_warnings=True)
+
+        assert result["success"] is True
+        assert result["scan_warnings"][0]["decision"] == "block"
+        assert result["scan_warnings"][0]["severity"] == "CRITICAL"
+        assert (skills_root / "custom" / "test-skill" / ".scan-warnings.json").is_file()
 
     def test_security_scan_block_prevents_install(self, tmp_path, monkeypatch):
         zip_path = self._make_skill_zip(tmp_path, skill_name="blocked-skill")
@@ -947,12 +1018,12 @@ class TestInstallSkillFromArchive:
 
         monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
 
-        with pytest.raises(SkillSecurityScanError, match="Security scan blocked.*prompt injection"):
+        with pytest.raises(SkillScanWarningsError, match="prompt injection"):
             get_or_new_skill_storage(skills_path=skills_root).install_skill_from_archive(zip_path)
 
         assert not (skills_root / "custom" / "blocked-skill").exists()
 
-    def test_static_critical_scan_blocks_before_llm_scan(self, tmp_path, monkeypatch):
+    def test_static_critical_is_confirmable_and_kept_in_review_context(self, tmp_path, monkeypatch):
         zip_path = tmp_path / "blocked-static.skill"
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr(
@@ -968,16 +1039,22 @@ class TestInstallSkillFromArchive:
             return ScanResult(decision="allow", reason="ok")
 
         monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
+        storage = get_or_new_skill_storage(skills_path=skills_root)
 
-        with pytest.raises(SkillSecurityScanError) as excinfo:
-            get_or_new_skill_storage(skills_path=skills_root).install_skill_from_archive(zip_path)
+        with pytest.raises(SkillScanWarningsError, match="Private key") as excinfo:
+            storage.install_skill_from_archive(zip_path)
 
-        assert "Static security scan blocked" in str(excinfo.value)
         assert excinfo.value.skill_name == "blocked-static"
-        assert excinfo.value.findings
-        assert excinfo.value.findings[0]["rule_id"] == "secret-private-key"
-        assert llm_calls == []
+        assert [w.rule_id for w in excinfo.value.warnings] == ["secret-private-key"]
+        assert excinfo.value.warnings[0].severity == "CRITICAL"
+        # The review still runs so a confirmation lists every risk at once.
+        assert len(llm_calls) == 1
         assert not (skills_root / "custom" / "blocked-static").exists()
+
+        result = storage.install_skill_from_archive(zip_path, accept_warnings=True)
+
+        assert result["success"] is True
+        assert result["scan_warnings"][0]["rule_id"] == "secret-private-key"
 
     def test_static_scan_failure_blocks_install_before_llm_scan(self, tmp_path, monkeypatch):
         zip_path = self._make_skill_zip(tmp_path, skill_name="scanner-failure-skill")
@@ -985,7 +1062,7 @@ class TestInstallSkillFromArchive:
         skills_root.mkdir()
         llm_calls = []
 
-        def _broken_static_scan(skill_dir, *, skill_name=None, app_config=None):
+        def _broken_static_scan(skill_dir, *, skill_name=None, app_config=None, **kwargs):
             raise StaticScannerError("native scanner unavailable")
 
         async def _scan(*args, **kwargs):
@@ -1010,7 +1087,7 @@ class TestInstallSkillFromArchive:
         loop_thread_id = threading.get_ident()
         static_thread_ids = []
 
-        def _static_scan(skill_dir, *, skill_name=None, app_config=None):
+        def _static_scan(skill_dir, *, skill_name=None, app_config=None, **kwargs):
             static_thread_ids.append(threading.get_ident())
             return []
 
@@ -1033,7 +1110,7 @@ class TestInstallSkillFromArchive:
         zip_path = self._make_skill_zip(tmp_path)
         skills_root = tmp_path / "skills"
         skills_root.mkdir()
-        monkeypatch.setattr("deerflow.skills.installer.enforce_static_scan", lambda skill_dir, *, skill_name=None, app_config=None: [])
+        monkeypatch.setattr("deerflow.skills.installer.enforce_static_scan", lambda skill_dir, *, skill_name=None, app_config=None, **kwargs: [])
 
         def _copytree(src, dst):
             partial = Path(dst)
@@ -1056,7 +1133,7 @@ class TestInstallSkillFromArchive:
         skills_root.mkdir()
         target = skills_root / "custom" / "test-skill"
         original_copytree = shutil.copytree
-        monkeypatch.setattr("deerflow.skills.installer.enforce_static_scan", lambda skill_dir, *, skill_name=None, app_config=None: [])
+        monkeypatch.setattr("deerflow.skills.installer.enforce_static_scan", lambda skill_dir, *, skill_name=None, app_config=None, **kwargs: [])
 
         def _copytree(src, dst):
             target.mkdir(parents=True)
@@ -1597,7 +1674,8 @@ class TestModelReviewConcurrency:
         async def _scan(content, *, location="SKILL.md", **kwargs):
             nonlocal cancelled
             if location.endswith("SKILL.md"):
-                return ScanResult(decision="block", reason="blocked declaration")
+                # A scan failure (not a confirmable block) aborts the rest.
+                raise SkillSecurityScanError("blocked declaration")
             try:
                 await asyncio.sleep(0.5)
             except asyncio.CancelledError:
@@ -1670,3 +1748,65 @@ async def test_package_reviews_share_one_model(tmp_path, monkeypatch):
     assert len(built) == 1
     assert len(seen_models) == 5
     assert len({id(model) for model in seen_models}) == 1
+
+
+def test_archive_shape_errors_refuse_even_with_accept_warnings(tmp_path, monkeypatch):
+    """Path traversal is not a risk to accept: it refuses before any consent."""
+    zip_path = tmp_path / "traversal.skill"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("test-skill/SKILL.md", "---\nname: test-skill\ndescription: A test skill\n---\n\n# test-skill\n")
+        zf.writestr("../outside.txt", "escaped\n")
+    skills_root = tmp_path / "skills"
+    skills_root.mkdir()
+
+    async def _scan(*args, **kwargs):
+        return ScanResult(decision="allow", reason="ok")
+
+    monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
+
+    with pytest.raises(SkillSecurityScanError, match="package-path-traversal"):
+        _make_storage(skills_root, skill_scan_enabled=True).install_skill_from_archive(zip_path, accept_warnings=True)
+
+    assert not (skills_root / "custom" / "test-skill").exists()
+    assert not (tmp_path / "outside.txt").exists()
+
+
+def test_nested_skill_md_refuses_even_with_accept_warnings(tmp_path, monkeypatch):
+    zip_path = tmp_path / "nested.skill"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("test-skill/SKILL.md", "---\nname: test-skill\ndescription: A test skill\n---\n\n# test-skill\n")
+        zf.writestr("test-skill/references/other/SKILL.md", "# Nested skill\n")
+    skills_root = tmp_path / "skills"
+    skills_root.mkdir()
+
+    async def _scan(*args, **kwargs):
+        return ScanResult(decision="allow", reason="ok")
+
+    monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
+
+    with pytest.raises(SkillSecurityScanError, match="nested SKILL.md"):
+        _make_storage(skills_root, skill_scan_enabled=True).install_skill_from_archive(zip_path, accept_warnings=True)
+
+    assert not (skills_root / "custom" / "test-skill").exists()
+
+
+def test_executable_binary_refuses_even_with_accept_warnings(tmp_path, monkeypatch):
+    """The extractor refuses executable members, so preflight names the rule as a refusal."""
+    zip_path = tmp_path / "binary.skill"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("test-skill/SKILL.md", "---\nname: test-skill\ndescription: A test skill\n---\n\n# test-skill\n")
+        zf.writestr("test-skill/bin/tool", b"\x7fELF" + b"\x00" * 48)
+    skills_root = tmp_path / "skills"
+    skills_root.mkdir()
+
+    async def _scan(*args, **kwargs):
+        return ScanResult(decision="allow", reason="ok")
+
+    monkeypatch.setattr("deerflow.skills.installer.scan_skill_content", _scan)
+    storage = _make_storage(skills_root, skill_scan_enabled=True)
+
+    with pytest.raises(SkillSecurityScanError, match="package-executable-binary") as caught:
+        storage.install_skill_from_archive(zip_path, accept_warnings=True)
+
+    assert caught.value.findings[0]["rule_id"] == "package-executable-binary"
+    assert not (skills_root / "custom" / "test-skill").exists()

@@ -14,6 +14,7 @@ from deerflow_extension_api import (
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.gateway.auth import setup_token, system_state
 from app.gateway.auth_disabled import AUTH_SOURCE_INTERNAL, AUTH_SOURCE_PAT, warn_if_auth_disabled_enabled
 from app.gateway.auth_middleware import AuthMiddleware
 from app.gateway.browser_capability import ensure_browser_runtime_available
@@ -185,11 +186,13 @@ async def _ensure_admin_user(app: FastAPI) -> None:
     "no-auth → with-auth" upgrade path: users who ran DeerFlow without
     authentication have existing LangGraph thread data that needs an
     owner assigned.
-        First boot (no admin exists):
+        First boot (never initialized):
             - Does NOT create any user accounts automatically.
-            - The operator must visit ``/setup`` to create the first admin.
+            - Mints the setup token and the operator visits ``/setup``.
 
-    Subsequent boots (admin already exists):
+    Subsequent boots (initialized):
+      - Web setup stays closed even if every admin row is gone; that case
+        logs the host-side recovery command instead.
       - Runs the one-time "no-auth → with-auth" orphan thread migration for
         existing LangGraph thread metadata that has no user_id.
 
@@ -205,7 +208,7 @@ async def _ensure_admin_user(app: FastAPI) -> None:
     from deerflow.persistence.user.model import UserRow
 
     try:
-        provider = get_local_provider()
+        get_local_provider()
     except RuntimeError:
         # Auth persistence may not be initialized in some test/boot paths.
         # Skip admin migration work rather than failing gateway startup.
@@ -216,23 +219,44 @@ async def _ensure_admin_user(app: FastAPI) -> None:
     if sf is None:
         return
 
-    admin_count = await provider.count_admin_users()
+    # First boot is "never initialized", not "no admin row right now": the
+    # marker is monotonic, so losing every admin does not re-open web setup.
+    try:
+        initialized = await system_state.is_initialized()
+    except Exception:
+        logger.warning("Could not read the initialization marker; skipping admin bootstrap check", exc_info=True)
+        return
 
-    if admin_count == 0:
+    if not initialized:
         logger.info("=" * 60)
         logger.info("  First boot detected — no admin account exists.")
-        logger.info("  Visit /setup to complete admin account creation.")
+        # Mint the token now rather than on the first failed attempt: the
+        # operator has to read it from the host *before* opening /setup. A
+        # failure here is not fatal — the endpoint mints one on demand too.
+        try:
+            token_path = setup_token.ensure_token()[1]
+        except Exception:
+            token_path = None
+            logger.warning("Could not prepare the first-boot setup token", exc_info=True)
+        if token_path is not None:
+            logger.info("  Setup token: %s", token_path)
+            logger.info("  Paste its contents into /setup to create the administrator.")
+        else:
+            logger.info("  Set %s and paste that value into /setup.", setup_token.SETUP_TOKEN_ENV)
         logger.info("=" * 60)
         return
 
-    # Admin already exists — run orphan thread migration for any
-    # LangGraph thread metadata that pre-dates the auth module.
+    # Initialized — run orphan thread migration for any LangGraph thread
+    # metadata that pre-dates the auth module.
     async with sf() as session:
         stmt = select(UserRow).where(UserRow.system_role == "admin").limit(1)
         row = (await session.execute(stmt)).scalar_one_or_none()
 
     if row is None:
-        return  # Should not happen (admin_count > 0 above), but be safe.
+        # Setup is closed for good; the host CLI is the recovery door. Say so
+        # loudly, because every login will fail until someone runs it.
+        logger.error("This deployment is initialized but has no administrator account. Web setup stays closed. Recover from the host: python -m app.gateway.auth.reset_admin --create --email <address>")
+        return
 
     admin_id = str(row.id)
 

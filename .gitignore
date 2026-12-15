@@ -78,3 +78,6 @@ config.yaml.bak
 # Gateway runtime caches for the extension config (rewritten while the server runs)
 backend/.extensions_config.json.lock
 backend/.extensions_config.json.skills-cache-reset.json
+
+# Runtime lock for the projected custom skills view
+skills/.custom.projection.lock

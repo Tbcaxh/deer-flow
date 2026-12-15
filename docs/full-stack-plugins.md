@@ -326,6 +326,23 @@ as `plugin_actions` and `plugin_management`. A role with no policy for a
 resource is **unrestricted** for it, so list these keys explicitly wherever you
 want to constrain them; `config.example.yaml` shows the shape.
 
+### Approval previews
+
+An operator-installed Python tool can provide a read-only approval card with
+`BaseTool.metadata["deerflow_approval_preview"]`. Supply a JSON object with
+`title`, `confirm` and `fields`. Each field has an `argument` name and a
+`label`, with optional `empty` text and a `wide` layout flag. Set `changes`
+to the name of an object argument to display its entries as additional fields.
+A field's optional `override` names an entry in that object that takes
+precedence over its root argument. An optional `note` can describe values that
+the upstream system resolves at execution time.
+
+The preview uses the arguments already bound to the approval request and
+renders field values as text. A call with a preview rejects an edited resume;
+the user can reject it and request a revised operation. The preview does not
+select which tools need approval. Operators control that through
+[`hitl_approval`](../backend/docs/CONFIGURATION.md#hitl-tool-approval).
+
 ### Middleware-declared tools
 
 A contributed middleware may declare tools through LangChain's `middleware.tools`

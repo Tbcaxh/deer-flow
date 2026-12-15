@@ -51,13 +51,14 @@ import {
   useUploadSkillArchive,
   useWithdrawSkillSubmission,
 } from "@/core/skills/hooks";
-import type { Skill, SkillSubmission } from "@/core/skills/type";
+import type { Skill, SkillScanWarning, SkillSubmission } from "@/core/skills/type";
 import { env } from "@/env";
 
 import { CapabilityCard, CapabilityIcon } from "./capability-card";
 import { SkillDiagnostics } from "./skill-diagnostics";
 import { presentSkill } from "./skill-presentation";
 import { SkillSubmissionReview } from "./skill-submission-review";
+import { SkillTemplateGallery } from "./skill-template-gallery";
 
 const SkillExportDialog = dynamic(() => import("./skill-export-dialog"), {
   ssr: false,
@@ -318,6 +319,12 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { mutateAsync: uploadSkillArchive, isPending: isUploading } =
     useUploadSkillArchive();
+  // A flagged executable stops the install with a 409 instead of rejecting it:
+  // the archive is held here until a human reads the list and confirms.
+  const [pendingWarnings, setPendingWarnings] = useState<{
+    archive: File;
+    warnings: SkillScanWarning[];
+  } | null>(null);
   const isArchiveUploadDisabled =
     isUploading || env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true";
   const filteredSkills = useMemo(
@@ -336,6 +343,49 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
   const handleCreateSkill = () => {
     router.push("/workspace/chats/new?mode=skill");
   };
+  const reportInstallError = (error: unknown, archive: File) => {
+    if (error instanceof SkillRequestError && error.needsWarningConsent) {
+      setPendingWarnings({ archive, warnings: error.scanWarnings });
+      return;
+    }
+    if (error instanceof SkillRequestError && error.status === 409) {
+      // The archive's frontmatter name already belongs to a skill in this
+      // user's custom tree. Say so instead of surfacing the raw 409 detail.
+      toast.error(t.settings.skills.installAlreadyExists, {
+        description: t.settings.skills.installAlreadyExistsHint,
+      });
+      return;
+    }
+    if (error instanceof SkillRequestError && error.isAdminRequired) {
+      toast.error(t.settings.skills.installAdminRequired);
+      return;
+    }
+    if (
+      error instanceof SkillRequestError &&
+      error.code === "skill_review_unavailable"
+    ) {
+      toast.error(t.settings.skills.installReviewUnavailable);
+      return;
+    }
+    if (error instanceof SkillRequestError && error.status === 413) {
+      toast.error(t.settings.skills.archiveTooLarge);
+      return;
+    }
+    if (error instanceof SkillRequestError && error.findings.length > 0) {
+      toast.error(error.message, {
+        description: (
+          <span className="whitespace-pre-line">
+            {formatSkillSecurityFindings(error.findings)}
+          </span>
+        ),
+      });
+      return;
+    }
+    toast.error(
+      error instanceof Error ? error.message : t.settings.skills.installFailed,
+    );
+  };
+
   const handleSkillArchive = async (event: ChangeEvent<HTMLInputElement>) => {
     if (isUploading) {
       event.target.value = "";
@@ -354,7 +404,7 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
     }
 
     try {
-      const result = await uploadSkillArchive(archive);
+      const result = await uploadSkillArchive({ archive });
       if (result.success) {
         toast.success(result.message);
         setFilter("custom");
@@ -362,34 +412,32 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
         toast.error(result.message || t.settings.skills.installFailed);
       }
     } catch (error) {
-      if (error instanceof SkillRequestError && error.status === 409) {
-        // The archive's frontmatter name already belongs to a skill in this
-        // user's custom tree. Say so instead of surfacing the raw 409 detail.
-        toast.error(t.settings.skills.installAlreadyExists, {
-          description: t.settings.skills.installAlreadyExistsHint,
-        });
-      } else if (error instanceof SkillRequestError && error.isAdminRequired) {
-        toast.error(t.settings.skills.installAdminRequired);
-      } else if (error instanceof SkillRequestError && error.status === 413) {
-        toast.error(t.settings.skills.archiveTooLarge);
-      } else if (
-        error instanceof SkillRequestError &&
-        error.findings.length > 0
-      ) {
-        toast.error(error.message, {
-          description: (
-            <span className="whitespace-pre-line">
-              {formatSkillSecurityFindings(error.findings)}
-            </span>
-          ),
-        });
-      } else {
-        toast.error(
-          error instanceof Error
-            ? error.message
-            : t.settings.skills.installFailed,
+      reportInstallError(error, archive);
+    }
+  };
+
+  const handleAcceptScanWarnings = async () => {
+    if (!pendingWarnings) return;
+    const { archive, warnings } = pendingWarnings;
+    try {
+      const result = await uploadSkillArchive({
+        archive,
+        acceptWarnings: true,
+      });
+      if (result.success) {
+        toast.success(
+          t.settings.skills.scanWarningAccepted
+            .replace("{name}", result.skill_name)
+            .replace("{count}", String(warnings.length)),
         );
+        setFilter("custom");
+      } else {
+        toast.error(result.message || t.settings.skills.installFailed);
       }
+      setPendingWarnings(null);
+    } catch (error) {
+      setPendingWarnings(null);
+      reportInstallError(error, archive);
     }
   };
   return (
@@ -474,27 +522,11 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
       ) : filter === "review" ? (
         <SkillSubmissionReview />
       ) : filter === "community" ? (
-        <Empty className="mt-5 rounded-2xl border border-dashed py-20">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <SparklesIcon />
-            </EmptyMedia>
-            <EmptyTitle>{t.capabilities.communityTitle}</EmptyTitle>
-            <EmptyDescription>
-              {t.capabilities.communityDescription}
-            </EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button
-              variant="outline"
-              disabled={isArchiveUploadDisabled}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <UploadIcon />
-              {t.settings.skills.installFromFile}
-            </Button>
-          </EmptyContent>
-        </Empty>
+        <SkillTemplateGallery
+          uploadDisabled={isArchiveUploadDisabled}
+          onUpload={() => fileInputRef.current?.click()}
+          onViewInstalled={() => setFilter("custom")}
+        />
       ) : filteredSkills.length === 0 ? (
         <EmptySkill onCreateSkill={handleCreateSkill} />
       ) : (
@@ -509,22 +541,24 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
             // administrator may toggle them. Custom, legacy and integration
             // skills write the caller's own state file and are theirs to toggle.
             const isPublicSkillLocked = skill.category === "public" && !isAdmin;
+            const baseLabel = submission
+              ? `${sourceLabel(skill)} · ${
+                  submission.status === "pending"
+                    ? t.settings.skills.submissionPendingBadge
+                    : t.settings.skills.submissionRejectedBadge
+                }`
+              : skill.published && skill.category === "custom"
+                ? `${sourceLabel(skill)} · ${t.settings.skills.publishedBadge}`
+                : sourceLabel(skill);
+            const cardLabel = skill.scan_warnings?.length
+              ? `${baseLabel} · ${t.settings.skills.scanWarningBadge}`
+              : baseLabel;
             return (
               <CapabilityCard
                 key={skill.name}
                 name={presentation.title}
                 description={presentation.description}
-                label={
-                  submission
-                    ? `${sourceLabel(skill)} · ${
-                        submission.status === "pending"
-                          ? t.settings.skills.submissionPendingBadge
-                          : t.settings.skills.submissionRejectedBadge
-                      }`
-                    : skill.published && skill.category === "custom"
-                      ? `${sourceLabel(skill)} · ${t.settings.skills.publishedBadge}`
-                      : sourceLabel(skill)
-                }
+                label={cardLabel}
                 icon={
                   <CapabilityIcon
                     name={skill.name}
@@ -586,6 +620,65 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
         </div>
       )}
       <Dialog
+        open={pendingWarnings !== null}
+        onOpenChange={(open) => !open && setPendingWarnings(null)}
+      >
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>{t.settings.skills.scanWarningTitle}</DialogTitle>
+            <DialogDescription>
+              {t.settings.skills.scanWarningIntro.replace(
+                "{count}",
+                String(pendingWarnings?.warnings.length ?? 0),
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-64 space-y-2 overflow-y-auto rounded-lg border p-3 text-xs">
+            {pendingWarnings?.warnings.map((warning, index) => {
+              const critical =
+                warning.severity === "CRITICAL" || warning.decision === "block";
+              return (
+                <li
+                  key={`${warning.location}-${warning.rule_id ?? ""}-${index}`}
+                  className="space-y-1"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={
+                        critical
+                          ? "rounded bg-red-500/15 px-1.5 py-0.5 font-medium text-red-600 dark:text-red-400"
+                          : "rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-400"
+                      }
+                    >
+                      {critical
+                        ? `CRITICAL${warning.rule_id ? ` · ${warning.rule_id}` : ""}`
+                        : (warning.severity ?? "HIGH")}
+                    </span>
+                    <span className="font-mono break-all">
+                      {warning.location}
+                    </span>
+                  </div>
+                  <div className="text-muted-foreground">{warning.reason}</div>
+                </li>
+              );
+            })}
+          </ul>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setPendingWarnings(null)}
+              disabled={isUploading}
+            >
+              {t.settings.skills.scanWarningCancel}
+            </Button>
+            <Button onClick={handleAcceptScanWarnings} disabled={isUploading}>
+              {isUploading && <LoaderIcon className="size-4 animate-spin" />}
+              {t.settings.skills.scanWarningConfirm}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
         open={selectedSkill !== null}
         onOpenChange={(open) => !open && setSelectedSkill(null)}
       >
@@ -608,6 +701,32 @@ function SkillList({ skills, query }: { skills: Skill[]; query: string }) {
               <div className="text-muted-foreground text-sm leading-7 whitespace-pre-wrap">
                 {selectedSkill.description}
               </div>
+              {(selectedSkill.scan_warnings?.length ?? 0) > 0 && (
+                <div className="space-y-1 rounded-lg border border-amber-500/40 p-3 text-xs">
+                  <div className="font-medium">
+                    {t.settings.skills.scanWarningBadge}
+                  </div>
+                  {selectedSkill.scan_warnings?.map((warning, index) => (
+                    <div
+                      key={`${warning.location}-${warning.rule_id ?? ""}-${index}`}
+                      className="text-muted-foreground"
+                    >
+                      <span className="font-mono break-all">
+                        {warning.location}
+                      </span>
+                      {warning.severity === "CRITICAL" && (
+                        <span className="ml-1 font-medium text-red-600 dark:text-red-400">
+                          CRITICAL
+                        </span>
+                      )}
+                      {warning.reason && ` — ${warning.reason}`}
+                    </div>
+                  ))}
+                  <div className="text-muted-foreground">
+                    {t.settings.skills.scanWarningBadgeHint}
+                  </div>
+                </div>
+              )}
               {selectedSubmission && (
                 <div className="rounded-lg border p-3 text-xs">
                   {selectedSubmission.status === "pending" ? (

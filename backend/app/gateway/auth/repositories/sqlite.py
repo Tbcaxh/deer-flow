@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.gateway.auth.models import User
 from app.gateway.auth.repositories.base import LastActiveAdminError, LastAdminRemainsError, UserNotFoundError, UserRepository
+from app.gateway.auth.system_state import mark_initialized
 from deerflow.persistence.quota.model import REQUEST_CANCELLED, REQUEST_PENDING, QuotaRequestRow
 from deerflow.persistence.user.model import OAUTH_IDENTITY_INDEX_NAME, UserRow
 
@@ -273,18 +274,27 @@ class SQLiteUserRepository(UserRepository):
     async def create_first_admin(self, user: User) -> User | None:
         """Insert *user* as the first admin, or return None if one already exists.
 
-        The admin count and the insert share one transaction and writers are
-        serialized first, so two concurrent first-boot requests cannot both
-        read an empty system and both create an admin. ``None`` means the
-        claim was lost — the caller reports "already initialized" — and the
-        uniqueness conflicts of :meth:`create_user` still raise ``ValueError``.
+        The admin count, the insert and the persisted ``admin_initialized``
+        marker share one transaction and writers are serialized first, so two
+        concurrent first-boot requests cannot both read an empty system and
+        both create an admin, and web setup closes atomically with the account
+        that closes it. ``None`` means the claim was lost — the caller reports
+        "already initialized" — and the uniqueness conflicts of
+        :meth:`create_user` still raise ``ValueError``.
         """
         async with self._sf() as session:
             await self._serialize_first_admin_claim(session)
             admin_count = await session.scalar(select(func.count()).select_from(UserRow).where(UserRow.system_role == "admin"))
             if admin_count:
+                # Heal a pre-flag database: an admin exists, so the deployment
+                # is initialized even though no flag was ever written.
+                if await mark_initialized(session):
+                    await session.commit()
                 return None
             await self._insert_user(session, user)
+            # Same transaction as the admin row: web setup closes atomically
+            # with the account that closes it.
+            await mark_initialized(session)
             await session.commit()
         return user
 

@@ -43,6 +43,7 @@ import {
 import { isIMEComposing } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 
+import { ApprovalPreview, readApprovalPreview } from "./approval-preview";
 import { MarkdownContent } from "./markdown-content";
 import { createMarkdownLinkComponent } from "./markdown-link";
 import { ToolCallDetails } from "./tool-call-details";
@@ -644,6 +645,10 @@ export function ToolApprovalCard({
   const isDisabled = disabled || submitting || answered || readOnly;
   const allowApprove = request.allowed_decisions.includes("approve");
   const allowReject = request.allowed_decisions.includes("reject");
+  const singlePreview =
+    request.actions.length === 1
+      ? readApprovalPreview(request.actions[0]?.preview)
+      : undefined;
   const argumentTexts =
     argumentState.requestId === request.request_id ? argumentState.values : {};
   const editedArguments: Record<string, Record<string, unknown> | undefined> =
@@ -755,6 +760,8 @@ export function ToolApprovalCard({
             {request.actions.map((action) => {
               const args =
                 action.args ?? parseApprovalArgsSummary(action.args_summary);
+              const preview = readApprovalPreview(action.preview);
+              const previewOnly = Boolean(action.preview);
               const oldString = args.old_str;
               const newString = args.new_str;
               const hasReplacementDiff =
@@ -768,99 +775,110 @@ export function ToolApprovalCard({
                   key={action.tool_call_id}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-sm font-medium">
-                      {action.tool_name}
-                    </span>
-                    <div
-                      className="flex flex-wrap gap-1"
-                      aria-label={action.tool_name}
+                    <span
+                      className={cn(
+                        "text-sm font-medium",
+                        !preview && "font-mono",
+                      )}
                     >
-                      {action.grant_allowed &&
-                      request.allowed_decisions.includes("approve_thread") ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant={
-                            decisions[action.tool_call_id] === "approve_thread"
-                              ? "secondary"
-                              : "outline"
-                          }
-                          disabled={isDisabled}
-                          aria-pressed={
-                            decisions[action.tool_call_id] === "approve_thread"
-                          }
-                          onClick={() =>
-                            setDecision(action.tool_call_id, "approve_thread")
-                          }
-                        >
-                          {copy.approveThread}
-                        </Button>
-                      ) : null}
-                      {action.args &&
-                      request.allowed_decisions.includes("edit") ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant={
-                            decisions[action.tool_call_id] === "edit"
-                              ? "secondary"
-                              : "outline"
-                          }
-                          disabled={isDisabled}
-                          aria-pressed={
-                            decisions[action.tool_call_id] === "edit"
-                          }
-                          onClick={() =>
-                            setDecision(action.tool_call_id, "edit")
-                          }
-                        >
-                          {copy.editArguments}
-                        </Button>
-                      ) : null}
-                      {allowApprove ? (
-                        <Button
-                          aria-pressed={
-                            decisions[action.tool_call_id] === "approve"
-                          }
-                          disabled={isDisabled}
-                          onClick={() =>
-                            setDecision(action.tool_call_id, "approve")
-                          }
-                          size="sm"
-                          type="button"
-                          variant={
-                            decisions[action.tool_call_id] === "approve"
-                              ? "secondary"
-                              : "outline"
-                          }
-                        >
-                          <CheckIcon className="size-3.5" />
-                          {copy.approve}
-                        </Button>
-                      ) : null}
-                      {allowReject ? (
-                        <Button
-                          aria-pressed={
-                            decisions[action.tool_call_id] === "reject"
-                          }
-                          disabled={isDisabled}
-                          onClick={() =>
-                            setDecision(action.tool_call_id, "reject")
-                          }
-                          size="sm"
-                          type="button"
-                          variant={
-                            decisions[action.tool_call_id] === "reject"
-                              ? "secondary"
-                              : "outline"
-                          }
-                        >
-                          <XIcon className="size-3.5" />
-                          {copy.reject}
-                        </Button>
-                      ) : null}
-                    </div>
+                      {preview?.title ?? action.tool_name}
+                    </span>
+                    {!singlePreview && (
+                      <div
+                        className="flex flex-wrap gap-1"
+                        aria-label={action.tool_name}
+                      >
+                        {action.grant_allowed &&
+                        request.allowed_decisions.includes("approve_thread") ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={
+                              decisions[action.tool_call_id] ===
+                              "approve_thread"
+                                ? "secondary"
+                                : "outline"
+                            }
+                            disabled={isDisabled}
+                            aria-pressed={
+                              decisions[action.tool_call_id] ===
+                              "approve_thread"
+                            }
+                            onClick={() =>
+                              setDecision(action.tool_call_id, "approve_thread")
+                            }
+                          >
+                            {copy.approveThread}
+                          </Button>
+                        ) : null}
+                        {!previewOnly &&
+                        action.args &&
+                        request.allowed_decisions.includes("edit") ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={
+                              decisions[action.tool_call_id] === "edit"
+                                ? "secondary"
+                                : "outline"
+                            }
+                            disabled={isDisabled}
+                            aria-pressed={
+                              decisions[action.tool_call_id] === "edit"
+                            }
+                            onClick={() =>
+                              setDecision(action.tool_call_id, "edit")
+                            }
+                          >
+                            {copy.editArguments}
+                          </Button>
+                        ) : null}
+                        {allowApprove ? (
+                          <Button
+                            aria-pressed={
+                              decisions[action.tool_call_id] === "approve"
+                            }
+                            disabled={isDisabled}
+                            onClick={() =>
+                              setDecision(action.tool_call_id, "approve")
+                            }
+                            size="sm"
+                            type="button"
+                            variant={
+                              decisions[action.tool_call_id] === "approve"
+                                ? "secondary"
+                                : "outline"
+                            }
+                          >
+                            <CheckIcon className="size-3.5" />
+                            {copy.approve}
+                          </Button>
+                        ) : null}
+                        {allowReject ? (
+                          <Button
+                            aria-pressed={
+                              decisions[action.tool_call_id] === "reject"
+                            }
+                            disabled={isDisabled}
+                            onClick={() =>
+                              setDecision(action.tool_call_id, "reject")
+                            }
+                            size="sm"
+                            type="button"
+                            variant={
+                              decisions[action.tool_call_id] === "reject"
+                                ? "secondary"
+                                : "outline"
+                            }
+                          >
+                            <XIcon className="size-3.5" />
+                            {copy.reject}
+                          </Button>
+                        ) : null}
+                      </div>
+                    )}
                   </div>
+                  {preview && <ApprovalPreview preview={preview} args={args} />}
                   <ToolCallDetails
                     args={args}
                     callId={action.tool_call_id}
@@ -884,12 +902,12 @@ export function ToolApprovalCard({
                       </div>
                     ) : null}
                   </ToolCallDetails>
-                  {action.reason ? (
+                  {action.reason && !preview ? (
                     <p className="text-muted-foreground mt-2 text-sm">
                       {action.reason}
                     </p>
                   ) : null}
-                  {action.args ? (
+                  {action.args && !preview ? (
                     <details className="mt-2 text-xs">
                       <summary>{copy.fullArguments}</summary>
                       <pre className="max-h-80 overflow-auto whitespace-pre-wrap">
@@ -902,7 +920,7 @@ export function ToolApprovalCard({
                       {copy.grantScope}
                     </p>
                   ) : null}
-                  {decisions[action.tool_call_id] === "edit" ? (
+                  {!previewOnly && decisions[action.tool_call_id] === "edit" ? (
                     <div className="mt-2 space-y-2">
                       <Textarea
                         aria-label={copy.editArguments + " " + action.tool_name}
@@ -964,7 +982,7 @@ export function ToolApprovalCard({
                 type="button"
                 variant="outline"
               >
-                {copy.rejectAll}
+                {singlePreview ? copy.reject : copy.rejectAll}
               </Button>
             ) : null}
             {allowApprove ? (
@@ -974,21 +992,23 @@ export function ToolApprovalCard({
                 }
                 onClick={() => void submitAll("approve")}
                 type="button"
-                variant="secondary"
+                variant={singlePreview ? "default" : "secondary"}
               >
-                {copy.approveAll}
+                {singlePreview?.confirm ?? copy.approveAll}
               </Button>
             ) : null}
-            <Button
-              disabled={isDisabled || responses === null}
-              onClick={() => void submitBatch(responses)}
-              type="button"
-            >
-              {submitting ? (
-                <Loader2Icon className="size-4 animate-spin" />
-              ) : null}
-              {copy.submitDecisions}
-            </Button>
+            {!singlePreview && (
+              <Button
+                disabled={isDisabled || responses === null}
+                onClick={() => void submitBatch(responses)}
+                type="button"
+              >
+                {submitting ? (
+                  <Loader2Icon className="size-4 animate-spin" />
+                ) : null}
+                {copy.submitDecisions}
+              </Button>
+            )}
           </div>
         </div>
       </div>

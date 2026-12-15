@@ -68,6 +68,12 @@ import { useThreadScheduledTaskEvents } from "@/core/scheduled-tasks/events";
 import { useScheduleToolResultRefresh } from "@/core/scheduled-tasks/hooks";
 import { useLocalSettings, useThreadSettings } from "@/core/settings";
 import { resolveThreadContext, selectThreadModel } from "@/core/settings/store";
+import { useSkillTemplates } from "@/core/skills/hooks";
+import {
+  buildTemplateDraft,
+  SKILL_TEMPLATE_CHAT_PATH,
+  SKILL_TEMPLATE_QUERY_PARAM,
+} from "@/core/skills/template-prompt";
 import { createThread } from "@/core/threads/api";
 import {
   useBranchThread,
@@ -107,6 +113,33 @@ export default function ChatPage() {
   // materialized the URL is replaced with the thread route and the param is
   // gone. Invalid ids are dropped by backend admission.
   const projectParam = isNewThread ? searchParams.get("project") : null;
+  // A community template link requests a one-time replacement of the draft.
+  const templateParam = isNewThread
+    ? searchParams.get(SKILL_TEMPLATE_QUERY_PARAM)
+    : null;
+  const { templates } = useSkillTemplates({
+    enabled: Boolean(templateParam),
+  });
+  const initialPrompt = useMemo(
+    () =>
+      buildTemplateDraft(
+        templateParam
+          ? templates.find((template) => template.id === templateParam)
+          : null,
+      ),
+    [templateParam, templates],
+  );
+  const handleInitialPromptApplied = useCallback(() => {
+    const url = new URL(window.location.href);
+    if (
+      url.pathname !== SKILL_TEMPLATE_CHAT_PATH ||
+      url.searchParams.get(SKILL_TEMPLATE_QUERY_PARAM) !== templateParam
+    ) {
+      return;
+    }
+    url.searchParams.delete(SKILL_TEMPLATE_QUERY_PARAM);
+    history.replaceState(null, "", url);
+  }, [templateParam]);
   // `isNewThread` tracks whether the backend has the thread yet — gates the
   // SDK's history fetch (see issue #2746).  `isWelcomeMode` is the visual
   // welcome layout (centered input, hero, quick actions); we flip it to false
@@ -825,6 +858,8 @@ export default function ChatPage() {
                         threadId={threadId}
                         projectId={projectParam ?? affiliatedProjectId}
                         draftThreadId={isNewThread ? "new" : threadId}
+                        initialPrompt={initialPrompt}
+                        onInitialPromptApplied={handleInitialPromptApplied}
                         knowledgeScopeControl={
                           selectorVisible && knowledgeScope ? (
                             <KnowledgeScopeSelector

@@ -467,7 +467,7 @@ def test_archive_install_publishes_marker(shared_config, custom_skill_app, monke
 
 def test_archive_upload_publishes_marker(shared_config, custom_skill_app, monkeypatch) -> None:
     class _Storage:
-        async def ainstall_skill_from_archive(self, archive_path: Path) -> dict:
+        async def ainstall_skill_from_archive(self, archive_path: Path, *, accept_warnings: bool = False) -> dict:
             return {"success": True, "skill_name": "uploaded-skill", "message": "Skill installed successfully"}
 
     monkeypatch.setattr(skills_router, "_get_user_skill_storage", lambda cfg: _Storage())

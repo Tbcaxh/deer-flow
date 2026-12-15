@@ -16,6 +16,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+# /initialize requires the host-minted setup token, not only an empty admin slot.
+os.environ.setdefault("DEER_FLOW_SETUP_TOKEN", "test-setup-token")
+
 from app.gateway.auth.config import AuthConfig, set_auth_config
 from app.gateway.auth.errors import AuthErrorCode, AuthErrorResponse, TokenError
 from app.gateway.auth.jwt import decode_token
@@ -1030,7 +1033,7 @@ def test_initialize_remember_me_false_keeps_access_and_csrf_session_only():
 
     resp = client.post(
         "/api/v1/auth/initialize",
-        json={"email": _unique_email("init-session"), "password": "Tr0ub4dor3a", "remember_me": False},
+        json={"email": _unique_email("init-session"), "password": "Tr0ub4dor3a", "remember_me": False, "setup_token": "test-setup-token"},
     )
 
     assert resp.status_code == 201

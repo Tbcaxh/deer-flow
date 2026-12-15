@@ -295,6 +295,8 @@ async def validate_resume_request(*, request: Any, thread_id: str, accessor: Any
         if response.get("option_id") == "approve_thread" and not action.get("grant_allowed"):
             raise _error(422, "invalid_approval_response", "This operation does not permit a thread grant")
         if response.get("option_id") == "edit":
+            if "preview" in action:
+                raise _error(422, "invalid_approval_response", "This operation has a read-only preview")
             from jsonschema import Draft202012Validator
 
             from deerflow.approvals.policy import canonical_json

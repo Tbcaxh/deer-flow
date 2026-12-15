@@ -1,0 +1,71 @@
+/* Normal flow keeps every card below its predecessor, regardless of title height. */
+.pms-notification-alert-list {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 4000;
+  box-sizing: border-box;
+  width: 360px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.pms-notification-alert {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 8px;
+  background: var(--el-bg-color-overlay);
+  box-shadow: var(--el-box-shadow-light);
+}
+.pms-notification-alert-main {
+  display: block;
+  width: 100%;
+  padding: 16px 48px 16px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--el-text-color-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pms-notification-alert-title {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+.pms-notification-alert-content {
+  display: block;
+  max-height: min(160px, 40dvh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 400;
+  color: var(--el-text-color-regular);
+}
+.pms-notification-alert-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+.pms-notification-alert-close:hover {color: var(--el-color-primary);}
+.pms-notification-alert-main:focus-visible,
+.pms-notification-alert-close:focus-visible {outline: 2px solid var(--el-color-primary);outline-offset: -2px;}
+.pms-notification-alert-meta {display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:8px;font-size:12px;line-height:18px;color:var(--el-text-color-secondary);}

@@ -160,3 +160,32 @@ def pms_update_task(task_id: str, changes: dict[str, Any], expected_version: int
     except (PmsError, OSError, CredentialNotFound, OpenPlatformUnavailable) as exc:
         return _fail(exc)
     return _ok({"ok": True, "result": result})
+
+
+# The approval card uses the submitted fields. PMS resolves omitted project
+# defaults after approval, and the client gives changes["任务标题"] precedence.
+pms_create_task.metadata = {
+    "deerflow_approval_preview": {
+        "title": "新建 PMS 任务",
+        "confirm": "确认创建",
+        "fields": [
+            {"argument": "title", "label": "任务标题", "override": "任务标题", "wide": True},
+            {"argument": "project", "label": "所属项目"},
+            {"argument": "task_type", "label": "任务类型", "empty": "由 PMS 按项目配置决定"},
+        ],
+        "changes": "changes",
+        "note": "未列出的默认值由 PMS 在创建时决定。",
+    }
+}
+pms_update_task.metadata = {
+    "deerflow_approval_preview": {
+        "title": "更新 PMS 任务",
+        "confirm": "确认更新",
+        "fields": [
+            {"argument": "task_id", "label": "任务 ID"},
+            {"argument": "expected_version", "label": "任务版本", "empty": "确认后读取最新版本"},
+        ],
+        "changes": "changes",
+        "note": "以下只展示要提交的新值。",
+    }
+}

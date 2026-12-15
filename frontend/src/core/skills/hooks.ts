@@ -5,6 +5,7 @@ import {
   deleteSkill,
   enableSkill,
   loadSkillSubmissions,
+  loadSkillTemplates,
   publishSkill,
   rejectSkillSubmission,
   SkillRequestError,
@@ -23,6 +24,26 @@ export function useSkills() {
     retry: (count, err) => !(err instanceof SkillRequestError) && count < 3,
   });
   return { skills: data ?? [], isLoading, isFetching, error, refetch };
+}
+
+/**
+ * Community skill templates, with the installed flag resolved server-side.
+ *
+ * `staleTime: 0` on purpose: installing a skill elsewhere in the same session
+ * has to flip a card to "already added", and the catalog is a single cheap
+ * request.
+ */
+export function useSkillTemplates(options: { enabled?: boolean } = {}) {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["skillTemplates"],
+    queryFn: loadSkillTemplates,
+    staleTime: 0,
+    // The chat page shares this query but must not pay for it unless a
+    // template was actually requested.
+    enabled: options.enabled ?? true,
+    retry: (count, err) => !(err instanceof SkillRequestError) && count < 2,
+  });
+  return { templates: data ?? [], isLoading, error };
 }
 
 export function useEnableSkill() {
@@ -132,7 +153,13 @@ export function useWithdrawSkillSubmission() {
 export function useUploadSkillArchive() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: uploadSkillArchive,
+    mutationFn: ({
+      archive,
+      acceptWarnings,
+    }: {
+      archive: File;
+      acceptWarnings?: boolean;
+    }) => uploadSkillArchive(archive, { acceptWarnings }),
     onSuccess: (result) => {
       if (result.success) {
         void queryClient.invalidateQueries({ queryKey: ["skills"] });

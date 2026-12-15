@@ -397,8 +397,8 @@ class UserScopedSkillStorage(LocalSkillStorage):
     # Install — redirect custom_dir to user directory
     # ------------------------------------------------------------------
 
-    async def ainstall_skill_from_archive(self, archive_path: str | Path) -> dict:
-        from deerflow.skills.installer import _scan_skill_archive_contents_or_raise
+    async def ainstall_skill_from_archive(self, archive_path: str | Path, *, accept_warnings: bool = False) -> dict:
+        from deerflow.skills.installer import _scan_skill_archive_contents_or_raise, write_scan_warnings
 
         logger.info("Installing skill from %s for user %s", archive_path, self._user_id)
         path = Path(archive_path)
@@ -415,9 +415,10 @@ class UserScopedSkillStorage(LocalSkillStorage):
         try:
             skill_dir, skill_name, target = await asyncio.to_thread(self._prepare_skill_archive, path, Path(tmp), custom_dir, archive_path)
 
-            await _scan_skill_archive_contents_or_raise(skill_dir, skill_name, app_config=self._app_config)
+            outcome = await _scan_skill_archive_contents_or_raise(skill_dir, skill_name, app_config=self._app_config, accept_warnings=accept_warnings)
 
             await asyncio.to_thread(self._commit_skill_install, skill_dir, skill_name, custom_dir, target)
+            await asyncio.to_thread(write_scan_warnings, target, outcome.warnings)
             logger.info("Skill %r installed to %s for user %s", skill_name, target, self._user_id)
         finally:
             try:
@@ -432,6 +433,7 @@ class UserScopedSkillStorage(LocalSkillStorage):
             "success": True,
             "skill_name": skill_name,
             "message": f"Skill '{skill_name}' installed successfully for user '{self._user_id}'",
+            "scan_warnings": [warning.as_dict() for warning in outcome.warnings],
         }
 
     # ------------------------------------------------------------------
