@@ -79,6 +79,7 @@ export type HitlApprovalAction = {
   request_id: string;
   args?: Record<string, unknown>;
   args_schema?: Record<string, unknown>;
+  preview?: Record<string, unknown>;
   fingerprint?: string;
   grant_allowed?: boolean;
   reason?: string;
@@ -216,6 +217,7 @@ export function parseHitlApprovalRequest(
       ...(isRecord(action.args_schema)
         ? { args_schema: action.args_schema }
         : {}),
+      ...(isRecord(action.preview) ? { preview: action.preview } : {}),
       ...(typeof action.fingerprint === "string"
         ? { fingerprint: action.fingerprint }
         : {}),
@@ -306,7 +308,10 @@ export function createHitlApprovalResponses(
   for (const action of request.actions) {
     const decision = decisions[action.tool_call_id];
     if (!decision || !request.allowed_decisions.includes(decision)) return null;
-    if (decision === "edit" && !editedArguments[action.tool_call_id])
+    if (
+      decision === "edit" &&
+      (action.preview || !editedArguments[action.tool_call_id])
+    )
       return null;
     if (decision === "approve_thread" && action.grant_allowed !== true)
       return null;

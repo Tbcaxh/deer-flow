@@ -10,9 +10,16 @@ import json
 from typing import Any
 
 import pytest
+from _approval_test_helpers import StateAwareToolModel
+from langchain.agents import create_agent
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
+from deerflow.approvals.middleware import ToolApprovalMiddleware
 from deerflow.community.pms import tools as pms_tools
 from deerflow.community.pms.client import PmsClient, PmsError, unwrap_task, unwrap_tasks
+from deerflow.config.app_config import AppConfig
+from deerflow.config.hitl_approval_config import HitlApprovalConfig
 from deerflow.open_platform.store import CredentialNotFound
 
 
@@ -131,6 +138,56 @@ def test_missing_credential_points_at_settings(client, monkeypatch):
     assert client.calls == []
     assert result["ok"] is False
     assert "设置 → 外部系统服务" in result["hint"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["approve", "reject", "edit"])
+@pytest.mark.parametrize(
+    ("tool", "arguments", "expected"),
+    [
+        (
+            pms_tools.pms_create_task,
+            {"project": "111", "title": "test3", "changes": {"任务标题": "最终标题", "负责人": "张三"}},
+            {"action": "tasks.create", "project": "111", "changes": {"任务标题": "最终标题", "负责人": "张三"}},
+        ),
+        (
+            pms_tools.pms_update_task,
+            {"task_id": "T1", "expected_version": 3, "changes": {"状态": "处理中"}},
+            {"action": "tasks.update", "task_id": "T1", "_version": 3, "changes": {"状态": "处理中"}},
+        ),
+    ],
+)
+async def test_pms_writes_wait_for_confirmation(client, tool, arguments, expected, decision):
+    policy = HitlApprovalConfig(
+        enabled=True,
+        allowed_modes=["ask", "auto", "full"],
+        default_mode="full",
+        review_unknown_tools=False,
+        always_ask_tools=["pms_create_task", "pms_update_task"],
+    )
+    app = AppConfig(sandbox={"use": "deerflow.sandbox.local:LocalSandboxProvider"}, hitl_approval=policy)
+    model = StateAwareToolModel(responses=[], calls=[{"name": tool.name, "id": "pms-write", "args": arguments}])
+    graph = create_agent(model, tools=[tool], middleware=[ToolApprovalMiddleware(policy, app_config=app)], checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "pms-approval"}}
+
+    paused = await graph.ainvoke({"messages": [("user", "Change a PMS task")]}, config)
+    action = paused["__interrupt__"][0].value["actions"][0]
+    assert action["args"] == arguments
+    assert action["preview"]["changes"] == "changes"
+    assert action["grant_allowed"] is False
+    assert client.calls == []
+
+    client.responses.append({"data": {"id": "T1"}})
+    answer = {"request_id": action["request_id"], "tool_call_id": action["tool_call_id"], "option_id": decision}
+    if decision == "edit":
+        answer["args"] = {**arguments, "changes": {"任务标题": "未经预览的标题"}}
+    result = await graph.ainvoke(Command(resume={"responses": [answer]}), config)
+
+    if decision == "approve":
+        assert client.calls == [expected]
+    else:
+        assert client.calls == []
+        assert result["messages"][-2].status == "error"
 
 
 def test_unwrap_handles_both_envelopes():

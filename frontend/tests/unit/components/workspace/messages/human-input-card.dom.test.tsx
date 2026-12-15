@@ -15,10 +15,11 @@ import {
 import { MessageArtifactPathsContext } from "@/components/workspace/messages/markdown-link";
 import { I18nContext } from "@/core/i18n/context";
 import { enUS } from "@/core/i18n/locales/en-US";
-import type {
-  HitlApprovalRequest,
-  HitlApprovalResponse,
-  HumanInputRequest,
+import {
+  parseHitlApprovalRequest,
+  type HitlApprovalRequest,
+  type HitlApprovalResponse,
+  type HumanInputRequest,
 } from "@/core/messages/human-input";
 
 const formRequest: HumanInputRequest = {
@@ -234,6 +235,96 @@ describe("HumanInputCard form validation (DOM)", () => {
 });
 
 describe("ToolApprovalCard", () => {
+  it("shows the effective PMS task fields and confirms the original action", async () => {
+    const onSubmit = rs.fn().mockResolvedValue(true);
+    const args = {
+      project: "111",
+      title: "test3",
+      changes: {
+        任务标题: "实际提交的标题",
+        负责人: "张三",
+        任务描述: '<img src="preview.png">',
+      },
+    };
+    const request = parseHitlApprovalRequest({
+      ...approvalRequest,
+      version: 2,
+      allowed_decisions: ["approve", "reject", "edit"],
+      pending_tool_call_ids: ["call-1"],
+      actions: [
+        {
+          ...approvalRequest.actions[0],
+          tool_name: "pms_create_task",
+          args,
+          args_schema: {},
+          preview: {
+            title: "新建 PMS 任务",
+            confirm: "确认创建",
+            changes: "changes",
+            fields: [
+              { argument: "title", label: "任务标题", override: "任务标题" },
+              { argument: "project", label: "所属项目" },
+              {
+                argument: "task_type",
+                label: "任务类型",
+                empty: "由 PMS 决定",
+              },
+            ],
+          },
+        },
+      ],
+    });
+    if (!request) throw new Error("Expected the PMS approval to parse");
+    renderApprovalCard({ request, onSubmit });
+
+    expect(screen.getByText("111")).not.toBeNull();
+    expect(screen.getByText("实际提交的标题")).not.toBeNull();
+    expect(screen.queryByText("test3")).toBeNull();
+    expect(screen.getByText("张三")).not.toBeNull();
+    expect(screen.getByText("由 PMS 决定")).not.toBeNull();
+    expect(screen.getByText('<img src="preview.png">')).not.toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit arguments" })).toBeNull();
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    const confirm = screen.getByRole("button", { name: "确认创建" });
+    fireEvent.click(confirm);
+    await screen.findByText("Answered");
+    fireEvent.click(confirm);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]?.[1]).toEqual([
+      expect.objectContaining({ option_id: "approve", tool_call_id: "call-1" }),
+    ]);
+    expect(onSubmit.mock.calls[0]?.[1][0]).not.toHaveProperty("args");
+  });
+
+  it("shows PMS update fields even when their values are zero or empty", () => {
+    renderApprovalCard({
+      request: {
+        ...approvalRequest,
+        pending_tool_call_ids: ["call-1"],
+        actions: [
+          {
+            ...approvalRequest.actions[0]!,
+            tool_name: "pms_update_task",
+            args: { task_id: "T1", changes: { 工期: 0, 负责人: null } },
+            preview: {
+              title: "更新 PMS 任务",
+              confirm: "确认更新",
+              changes: "changes",
+              fields: [{ argument: "task_id", label: "任务 ID" }],
+            },
+          },
+        ],
+      },
+    });
+    expect(screen.getByText("T1")).not.toBeNull();
+    expect(screen.getByText("工期")).not.toBeNull();
+    expect(screen.getByText("0")).not.toBeNull();
+    expect(screen.getByText("null")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "确认更新" })).not.toBeNull();
+  });
+
   it("collects every action before one atomic mixed-decision submit", async () => {
     const onSubmit = rs.fn(
       async (
