@@ -311,17 +311,20 @@ class SkillStorage(ABC):
         return previous_content
 
     @abstractmethod
-    async def ainstall_skill_from_archive(self, archive_path: str | Path) -> dict:
+    async def ainstall_skill_from_archive(self, archive_path: str | Path, *, accept_warnings: bool = False) -> dict:
         """Async install of a skill from a ``.skill`` ZIP archive.
 
-        Origin: ``deerflow.skills.installer.ainstall_skill_from_archive``.
+        ``accept_warnings`` installs despite executable files the reviewer flagged
+        without blocking; without it those files raise ``SkillScanWarningsError`` so
+        a human can decide. Origin:
+        ``deerflow.skills.installer.ainstall_skill_from_archive``.
         """
 
-    def install_skill_from_archive(self, archive_path: str | Path) -> dict:
+    def install_skill_from_archive(self, archive_path: str | Path, *, accept_warnings: bool = False) -> dict:
         """Sync wrapper — delegates to :meth:`ainstall_skill_from_archive`."""
         from deerflow.skills.installer import _run_async_install
 
-        return _run_async_install(self.ainstall_skill_from_archive(archive_path))
+        return _run_async_install(self.ainstall_skill_from_archive(archive_path, accept_warnings=accept_warnings))
 
     @abstractmethod
     def delete_custom_skill(self, name: str, *, history_meta: dict | None = None) -> None:

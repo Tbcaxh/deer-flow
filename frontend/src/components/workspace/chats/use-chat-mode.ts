@@ -16,6 +16,11 @@ export function useSpecificChatMode() {
     if (threadIdFromPath !== "new" || searchParams.get("mode") !== "skill") {
       return undefined;
     }
+    // A community template carries its own prompt. This hook writes on a timer,
+    // so letting it run would replace the template with the generic one.
+    if (searchParams.get("template")) {
+      return undefined;
+    }
     return t.inputBox.createSkillPrompt;
   }, [threadIdFromPath, searchParams, t.inputBox.createSkillPrompt]);
   const lastInitialValueRef = useRef<string | undefined>(undefined);

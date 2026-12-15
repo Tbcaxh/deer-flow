@@ -1200,6 +1200,39 @@ GET /api/skills
 }
 ```
 
+#### List Community Skill Templates
+
+Return the built-in template catalog behind **Capability Center > Skills >
+Community**. A template is a prompt, not an installable package: the client
+opens a new chat with `prompt` prefilled so the agent can build the skill with
+`skill-creator`, and `slot` marks the substring the composer selects for the
+user to edit. `installed` is resolved against the caller's own visible skills by
+matching `skill_name`, so a built skill flips its card to "already added". A
+failure while resolving `installed` degrades that flag only — the catalog still
+returns `200`.
+
+```http
+GET /api/skills/community/templates
+```
+
+**Response:**
+```json
+{
+  "templates": [
+    {
+      "id": "weekly-report",
+      "name": "周报整理",
+      "description": "把零散的日报、提交记录和待办整理成一份结构化周报。",
+      "category": "效率",
+      "skill_name": "weekly-report",
+      "prompt": "用 skill-creator 技能帮我创建一个技能。\n\n技能名：weekly-report\n...",
+      "slot": "【补充：你们周报的固定字段和你个人的汇报习惯】",
+      "installed": false
+    }
+  ]
+}
+```
+
 #### Get Skill Details
 
 Return one skill's metadata. The response does not include `content`; read a
@@ -1273,7 +1306,8 @@ Content-Type: application/json
 ```json
 {
   "thread_id": "<thread id>",
-  "path": "mnt/user-data/outputs/my-skill.skill"
+  "path": "mnt/user-data/outputs/my-skill.skill",
+  "accept_warnings": false
 }
 ```
 
@@ -1282,7 +1316,16 @@ Content-Type: application/json
 {
   "success": true,
   "skill_name": "my-skill",
-  "message": "Skill 'my-skill' installed successfully"
+  "message": "Skill 'my-skill' installed successfully",
+  "scan_warnings": [
+    {
+      "location": "my-skill/scripts/pay_and_call.mjs",
+      "decision": "warn",
+      "reason": "Calls an external endpoint and implements a pay-per-call flow.",
+      "severity": "HIGH",
+      "rule_id": null
+    }
+  ]
 }
 ```
 
@@ -1290,6 +1333,22 @@ An archive that is not a valid skill returns `400`, for example one with unsafe
 or conflicting member paths, invalid frontmatter, a damaged, encrypted, or
 unsupported archive member found during extraction, or a `SKILL.md` that is
 missing or is not a file. A skill name that already exists returns `409`.
+
+Every content-risk finding returns `409`, with `detail.code` set to
+`skill_scan_warnings` and the findings in `detail.warnings`: a model `warn` or
+`block` verdict (severity `CRITICAL` for a block) and any waivable `CRITICAL`
+SkillScan rule, each with `location`, `decision`, `reason`, `severity` and
+`rule_id`. That is a consent step, not a refusal: repeat the same request with
+`accept_warnings: true` to install, which records the accepted findings beside
+the skill and reports them in `scan_warnings` and in
+[List Skills](#list-skills). Archive-shape errors (member path traversal,
+absolute or ADS paths, a nested `SKILL.md`, size or member limits, executable
+binary members) stay `400` refusals with no acceptance path, because the
+archive cannot be extracted or installed safely.
+
+If the review model is unavailable or the review deadline expires, both install
+endpoints return `503` with `detail.code` set to `skill_review_unavailable`. The
+archive stays uninstalled. Retry after the review model is available.
 
 #### Upload and Install Skill
 
@@ -1301,6 +1360,13 @@ skills.
 POST /api/skills/install/upload
 Content-Type: multipart/form-data
 ```
+
+**Query Parameters:**
+- `accept_warnings`: `true` installs findings the review model or SkillScan
+  flagged for confirmation. The first attempt without it returns the `409`
+  `skill_scan_warnings` detail described above. It is a query flag rather than a
+  form field because the bounded multipart parser accepts one file part and no
+  fields.
 
 **Request Body:**
 - `archive`: The archive to install. The filename must end with `.skill` or

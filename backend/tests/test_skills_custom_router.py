@@ -1,3 +1,4 @@
+import asyncio
 import errno
 import json
 import stat
@@ -108,7 +109,7 @@ def test_install_skill_archive_runs_security_scan(monkeypatch, tmp_path):
     scan_calls = []
     refresh_calls = []
 
-    async def _scan(content, *, executable, location, app_config=None, static_findings=None):
+    async def _scan(content, *, executable, location, app_config=None, static_findings=None, **kwargs):
         from deerflow.skills.security_scanner import ScanResult
 
         scan_calls.append({"content": content, "executable": executable, "location": location})
@@ -170,7 +171,7 @@ def test_member_installs_into_own_tree_and_duplicate_reports_conflict(monkeypatc
     (skills_root / "custom").mkdir(parents=True)
     archive = _make_skill_archive(tmp_path, "member-skill")
 
-    async def _scan(content, *, executable, location, app_config=None, static_findings=None):
+    async def _scan(content, *, executable, location, app_config=None, static_findings=None, **kwargs):
         from deerflow.skills.security_scanner import ScanResult
 
         return ScanResult(decision="allow", reason="ok")
@@ -276,7 +277,7 @@ def test_upload_skill_archive_installs_without_thread_workspace(monkeypatch, tmp
     refresh_calls: list[str] = []
 
     class _Storage:
-        async def ainstall_skill_from_archive(self, archive_path: Path) -> dict:
+        async def ainstall_skill_from_archive(self, archive_path: Path, *, accept_warnings: bool = False) -> dict:
             installed_paths.append(archive_path)
             assert archive_path.name.endswith(".skill")
             assert archive_path.read_bytes() == b"skill archive bytes"
@@ -314,11 +315,141 @@ def test_upload_skill_archive_installs_without_thread_workspace(monkeypatch, tmp
     assert not installed_paths[0].exists()
 
 
+def test_upload_answers_409_with_the_flagged_files(monkeypatch):
+    """A flagged executable is a consent step, so the client must get the list.
+
+    Reporting it as a 400 would read as "malformed package" and leave the operator
+    with no way forward, which is how marketplace packages became uninstallable.
+    """
+    from deerflow.skills.installer import ScanWarning, SkillScanWarningsError
+
+    warnings = [ScanWarning(location="demo/scripts/pay.mjs", decision="warn", reason="calls an external endpoint")]
+
+    class _Storage:
+        async def ainstall_skill_from_archive(self, archive_path: Path, *, accept_warnings: bool = False) -> dict:
+            raise SkillScanWarningsError("Security review flagged 1 executable file(s)", skill_name="demo", warnings=warnings)
+
+    monkeypatch.setattr(skills_router, "_get_user_skill_storage", lambda cfg: _Storage())
+    monkeypatch.setattr(skills_router, "get_effective_user_id", lambda: "default")
+
+    app = _make_test_app(SimpleNamespace())
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/skills/install/upload",
+            files={"archive": ("demo.skill", b"archive bytes", "application/octet-stream")},
+        )
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "skill_scan_warnings"
+    assert detail["skill_name"] == "demo"
+    assert detail["warnings"] == [{"location": "demo/scripts/pay.mjs", "decision": "warn", "reason": "calls an external endpoint", "severity": "HIGH", "rule_id": None}]
+
+
+@pytest.mark.parametrize(("accept_warnings", "stall"), [(False, False), (True, False), (True, True)], ids=["offline", "offline-after-consent", "timeout"])
+def test_upload_stops_when_the_review_service_is_unavailable(monkeypatch, tmp_path, accept_warnings, stall):
+    from langchain_openai import ChatOpenAI
+
+    from deerflow.config.paths import Paths
+    from deerflow.skills import installer, security_scanner
+
+    paths = Paths(base_dir=tmp_path)
+    monkeypatch.setattr("deerflow.config.paths.get_paths", lambda: paths)
+    monkeypatch.setattr("deerflow.config.paths._paths", None)
+    config = SimpleNamespace(skill_evolution=SimpleNamespace(moderation_model_name="test-reviewer", security_fail_closed=True))
+    storage = UserScopedSkillStorage("default", host_path=str(tmp_path / "skills"), app_config=config)
+    monkeypatch.setattr(skills_router, "_get_user_skill_storage", lambda cfg: storage)
+    monkeypatch.setattr(installer, "build_review_model", security_scanner.build_review_model)
+    monkeypatch.setattr(security_scanner, "_RATE_LIMIT_BACKOFF_BASE", 0)
+    monkeypatch.setenv("DEER_FLOW_SKILL_SCAN_CONCURRENCY", "1")
+    file_deadline = None
+
+    def _track_timeout(delay):
+        nonlocal file_deadline
+        deadline = asyncio.timeout(delay)
+        if delay == installer._MODEL_FILE_REVIEW_TIMEOUT_SECONDS:
+            file_deadline = deadline
+        return deadline
+
+    monkeypatch.setattr(installer, "timeout", _track_timeout)
+    calls = []
+    cancelled = False
+
+    async def _unavailable(request):
+        nonlocal cancelled
+        calls.append(json.loads(request.content)["messages"][-1]["content"])
+        if stall:
+            assert file_deadline is not None
+            file_deadline.reschedule(asyncio.get_running_loop().time())
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+        raise httpx.ConnectError("fixture review service is offline", request=request)
+
+    review_http = httpx.AsyncClient(transport=httpx.MockTransport(_unavailable))
+    monkeypatch.setattr(
+        security_scanner,
+        "create_chat_model",
+        lambda **kwargs: ChatOpenAI(model="test-reviewer", api_key="test-only", max_retries=0, http_async_client=review_http),
+    )
+
+    with TestClient(_make_test_app(config)) as client:
+        try:
+            response = client.post(
+                "/api/skills/install/upload",
+                params={"accept_warnings": accept_warnings},
+                files={"archive": ("demo.skill", _make_skill_archive_bytes("demo"), "application/zip")},
+            )
+        finally:
+            client.portal.call(review_http.aclose)
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "skill_review_unavailable"
+    assert len(calls) == (1 if stall else security_scanner._RATE_LIMIT_RETRIES + 1)
+    assert cancelled is stall
+    assert all(prompt.startswith("Location: demo/SKILL.md\n") for prompt in calls)
+    assert not _user_custom_dir(tmp_path).joinpath("demo").exists()
+
+
+def test_upload_forwards_the_accept_warnings_form_flag(monkeypatch):
+    seen: list[bool] = []
+
+    class _Storage:
+        async def ainstall_skill_from_archive(self, archive_path: Path, *, accept_warnings: bool = False) -> dict:
+            seen.append(accept_warnings)
+            return {
+                "success": True,
+                "skill_name": "demo",
+                "message": "installed",
+                "scan_warnings": [{"location": "demo/scripts/pay.mjs", "decision": "warn", "reason": "calls an external endpoint"}],
+            }
+
+    async def _refresh(user_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(skills_router, "_get_user_skill_storage", lambda cfg: _Storage())
+    monkeypatch.setattr(skills_router, "refresh_user_skills_system_prompt_cache_async", _refresh)
+    monkeypatch.setattr(skills_router, "get_effective_user_id", lambda: "default")
+
+    app = _make_test_app(SimpleNamespace())
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/skills/install/upload?accept_warnings=true",
+            files={"archive": ("demo.skill", b"archive bytes", "application/octet-stream")},
+        )
+
+    assert response.status_code == 200
+    assert seen == [True]
+    assert response.json()["scan_warnings"][0]["location"] == "demo/scripts/pay.mjs"
+
+
 def test_upload_skill_archive_rejects_unknown_extension(monkeypatch):
     install_called = False
 
     class _Storage:
-        async def ainstall_skill_from_archive(self, archive_path: Path) -> dict:
+        async def ainstall_skill_from_archive(self, archive_path: Path, *, accept_warnings: bool = False) -> dict:
             nonlocal install_called
             install_called = True
             return {}
@@ -342,7 +473,7 @@ def test_upload_skill_archive_accepts_marketplace_zip_name(monkeypatch):
     installed_names: list[str] = []
 
     class _Storage:
-        async def ainstall_skill_from_archive(self, archive_path: Path) -> dict:
+        async def ainstall_skill_from_archive(self, archive_path: Path, *, accept_warnings: bool = False) -> dict:
             installed_names.append(archive_path.name)
             assert archive_path.read_bytes() == b"zip bytes"
             return {"success": True, "skill_name": "zipped-skill", "message": "ok"}
@@ -383,7 +514,7 @@ def test_upload_skill_archive_rejects_oversized_payload(monkeypatch):
     copy_called = False
 
     class _Storage:
-        async def ainstall_skill_from_archive(self, archive_path: Path) -> dict:
+        async def ainstall_skill_from_archive(self, archive_path: Path, *, accept_warnings: bool = False) -> dict:
             nonlocal install_called
             install_called = True
             return {}
@@ -555,8 +686,12 @@ def test_install_skill_archive_security_scan_block_returns_400(monkeypatch, tmp_
     with TestClient(app) as client:
         response = client.post("/api/skills/install", json={"thread_id": "thread-1", "path": "mnt/user-data/outputs/blocked-skill.skill"})
 
-    assert response.status_code == 400
-    assert "Security scan blocked skill 'blocked-skill': prompt injection" in response.json()["detail"]
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "skill_scan_warnings"
+    assert "prompt injection" in detail["message"]
+    assert detail["skill_name"] == "blocked-skill"
+    assert detail["warnings"] == [{"location": "blocked-skill/SKILL.md", "decision": "block", "reason": "prompt injection", "severity": "CRITICAL", "rule_id": None}]
     assert not (_user_custom_dir(tmp_path, "default") / "blocked-skill").exists()
     assert refresh_calls == []
 
@@ -599,11 +734,15 @@ def test_install_skill_archive_static_scan_block_returns_findings(monkeypatch, t
     with TestClient(app) as client:
         response = client.post("/api/skills/install", json={"thread_id": "thread-1", "path": "mnt/user-data/outputs/static-blocked-skill.skill"})
 
-    assert response.status_code == 400
+    assert response.status_code == 409
     detail = response.json()["detail"]
+    assert detail["code"] == "skill_scan_warnings"
     assert detail["skill_name"] == "static-blocked-skill"
-    assert detail["findings"][0]["rule_id"] == "secret-private-key"
-    assert llm_calls == []
+    assert detail["warnings"][0]["rule_id"] == "secret-private-key"
+    assert detail["warnings"][0]["severity"] == "CRITICAL"
+    assert detail["warnings"][0]["decision"] == "block"
+    # The review still runs so one confirmation shows every risk at once.
+    assert len(llm_calls) == 1
     assert refresh_calls == []
     assert not (skills_root / "custom" / "static-blocked-skill").exists()
 
@@ -2155,7 +2294,7 @@ async def test_install_skill_archive_drains_install_and_cache_refresh_across_can
     monkeypatch.setattr(skills_router, "_get_user_skill_storage", lambda cfg: storage)
     monkeypatch.setattr(skills_router, "get_effective_user_id", lambda: "default")
 
-    async def _scan(content, *, executable, location, app_config=None, static_findings=None):
+    async def _scan(content, *, executable, location, app_config=None, static_findings=None, **kwargs):
         from deerflow.skills.security_scanner import ScanResult
 
         return ScanResult(decision="allow", reason="ok")
@@ -2173,10 +2312,10 @@ async def test_install_skill_archive_drains_install_and_cache_refresh_across_can
     release = threading.Event()
     original_install = UserScopedSkillStorage.ainstall_skill_from_archive
 
-    async def _blocked_install(self, path):
+    async def _blocked_install(self, path, **kwargs):
         started.set()
         assert await asyncio.to_thread(release.wait, 5)
-        return await original_install(self, path)
+        return await original_install(self, path, **kwargs)
 
     monkeypatch.setattr(UserScopedSkillStorage, "ainstall_skill_from_archive", _blocked_install)
 

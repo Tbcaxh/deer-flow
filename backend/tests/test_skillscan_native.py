@@ -2483,3 +2483,48 @@ def test_cleartext_http_uses_host_after_userinfo_without_exposing_credentials(tm
     finding = _finding_by_rule(findings, "network-cleartext-http")
     assert finding["evidence"] == "http://Example.COM:8080/"
     assert not [item for item in findings if item["rule_id"] == "network-local-http"]
+
+
+def test_invisible_character_run_blocks_with_file_and_line(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "skill"
+    _write_skill(skill_dir, "Body line.\n<!--" + "\u200b\u200c\u200d" * 12 + "-->\n")
+
+    result = scan_skill_dir(skill_dir)
+
+    finding = _finding_by_rule(result["findings"], "content-invisible-text")
+    assert finding["severity"] == "CRITICAL"
+    assert finding["file"] == "SKILL.md"
+    assert finding["line"] == 7
+    assert result["blocked"]
+    with pytest.raises(StaticScanBlockedError) as excinfo:
+        enforce_static_scan(skill_dir, skill_name="demo-skill")
+    assert "content-invisible-text" in str(excinfo.value)
+
+
+def test_invisible_character_run_hides_in_a_script_too(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "skill"
+    _write_skill(skill_dir)
+    (skill_dir / "notes.py").write_text("VALUE = 1\n# " + "\u2060\u202e" * 4 + "\n", encoding="utf-8")
+
+    finding = _finding_by_rule(scan_skill_dir(skill_dir)["findings"], "content-invisible-text")
+
+    assert finding["file"] == "notes.py"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "_BOM = '\\ufeff'\n",
+        "Warn the user \u26a0\ufe0f before writing.\n",
+        "Family emoji \U0001f468\u200d\U0001f469\u200d\U0001f467 stays legible.\n",
+        "Right-to-left text may use \u200f one direction mark.\n",
+        "\u200b\u200b\u200b\n",
+    ],
+)
+def test_isolated_invisible_characters_do_not_block(tmp_path: Path, body: str) -> None:
+    skill_dir = tmp_path / "skill"
+    _write_skill(skill_dir, body)
+
+    findings = scan_skill_dir(skill_dir)["findings"]
+
+    assert not [finding for finding in findings if finding["rule_id"] == "content-invisible-text"]

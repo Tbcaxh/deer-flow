@@ -7,6 +7,7 @@ Both Gateway and Client delegate to these functions.
 import asyncio
 import codecs
 import concurrent.futures
+import json
 import logging
 import os
 import posixpath
@@ -15,12 +16,14 @@ import stat
 import unicodedata
 import zipfile
 import zlib
+from asyncio import timeout
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from deerflow.config import get_app_config
 from deerflow.skills.package_files import MAX_MODEL_BYTES, MAX_MODEL_FILE_BYTES, MAX_MODEL_FILES, is_code_path, is_executable_binary_prefix
 from deerflow.skills.permissions import make_skill_tree_sandbox_readable
-from deerflow.skills.security_scanner import build_review_model, scan_skill_content
+from deerflow.skills.security_scanner import SkillReviewUnavailableError, build_review_model, scan_skill_content
 from deerflow.skills.security_static_scanner import (
     StaticFinding,
     StaticScanBlockedError,
@@ -29,7 +32,7 @@ from deerflow.skills.security_static_scanner import (
     scan_archive_preflight,
     skill_scan_enabled,
 )
-from deerflow.skills.skillscan.orchestrator import sensitive_package_content_finding
+from deerflow.skills.skillscan.orchestrator import INSTALL_WAIVABLE_RULES, NON_WAIVABLE_INSTALL_RULES, sensitive_package_content_finding
 from deerflow.skills.types import SKILL_MD_FILE
 from deerflow.utils.assembly_io import run_assembly
 from deerflow.utils.host_paths import windows_incompatible_segment
@@ -53,6 +56,9 @@ _MAX_MEMBER_SEGMENT_BYTES = 255
 # every other scan), hence the environment override rather than a constant.
 _DEFAULT_MODEL_REVIEW_CONCURRENCY = 6
 _MAX_MODEL_REVIEW_CONCURRENCY = 16
+# Bound retries and SDK calls so one stalled provider cannot hold an install open.
+_MODEL_FILE_REVIEW_TIMEOUT_SECONDS = 30
+_MODEL_ARCHIVE_REVIEW_TIMEOUT_SECONDS = 120
 
 
 def _model_review_concurrency() -> int:
@@ -118,6 +124,113 @@ class SkillSecurityScanError(ValueError):
         super().__init__(message)
         self.findings = [dict(finding) for finding in (findings or [])]
         self.skill_name = skill_name
+
+
+@dataclass(slots=True)
+class ScanWarning:
+    """One review finding the caller confirms before installing.
+
+    Covers every content-risk verdict — a model ``warn`` or ``block``, and a
+    waivable SkillScan ``CRITICAL`` rule — so a package is never refused for a
+    judgement the user could read and accept. Archive-shape errors (a path that
+    traverses, an oversized archive) still refuse: there is nothing to consent
+    to when the package cannot be extracted or installed safely.
+    """
+
+    location: str
+    decision: str
+    reason: str
+    severity: str = "HIGH"
+    rule_id: str | None = None
+
+    def as_dict(self) -> dict[str, str | None]:
+        return {
+            "location": self.location,
+            "decision": self.decision,
+            "reason": self.reason,
+            "severity": self.severity,
+            "rule_id": self.rule_id,
+        }
+
+
+class SkillScanWarningsError(SkillSecurityScanError):
+    """Raised when executable content was flagged and the caller has not confirmed.
+
+    Distinct from a block on purpose: the route answers 409 with the flagged files
+    so a client can show them and ask, while a block stays an absolute refusal.
+    """
+
+    warnings: list[ScanWarning]
+
+    def __init__(self, message: str, *, skill_name: str | None = None, warnings: list[ScanWarning] | None = None) -> None:
+        super().__init__(message, skill_name=skill_name)
+        self.warnings = list(warnings or [])
+
+
+@dataclass(slots=True)
+class ScanOutcome:
+    """What a package-wide review produced: deterministic findings and confirmed risks."""
+
+    static_findings: list[StaticFinding] = field(default_factory=list)
+    warnings: list[ScanWarning] = field(default_factory=list)
+
+
+# Accepted review warnings live beside the installed skill so the card can keep
+# saying "a human let this in" long after the install response is gone. The loader
+# only treats directories with SKILL.md as skills, so a sidecar dotfile is inert.
+SCAN_WARNINGS_FILE = ".scan-warnings.json"
+
+
+def write_scan_warnings(skill_dir: Path, warnings: list[ScanWarning]) -> None:
+    """Record accepted warnings in the installed skill (best effort, never fatal)."""
+    path = skill_dir / SCAN_WARNINGS_FILE
+    try:
+        if not warnings:
+            path.unlink(missing_ok=True)
+            return
+        path.write_text(json.dumps([warning.as_dict() for warning in warnings], ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        logger.warning("Could not record scan warnings beside %s", skill_dir, exc_info=True)
+
+
+def read_scan_warnings(skill_dir: Path) -> list[dict[str, str]]:
+    """Read the warnings a past install accepted; an unreadable file reads as none."""
+    try:
+        payload = json.loads((skill_dir / SCAN_WARNINGS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(payload, list):
+        return []
+    return [entry for entry in payload if isinstance(entry, dict) and entry.get("location")]
+
+
+class _SensitiveAdditionalText(SkillSecurityScanError):
+    """A text file's secret-like content keeps it away from the model reviewer.
+
+    Subclasses ``SkillSecurityScanError`` so a direct caller (and its tests) still
+    reads the file:line and rule id; the installer catches it first and turns it
+    into a confirmable warning instead of failing the install.
+    """
+
+    def __init__(self, location: str, finding: StaticFinding) -> None:
+        self.finding = finding
+        at_line = f":{finding['line']}" if finding.get("line") else ""
+        super().__init__(f"Security scan flagged {location}{at_line} ({finding['rule_id']}): sensitive configuration kept out of model review")
+
+
+def _static_finding_warning(skill_name: str, finding: StaticFinding) -> ScanWarning:
+    """Turn a waivable CRITICAL finding into a confirmable warning with its line."""
+    location = f"{skill_name}/{finding['file']}" if finding.get("file") else skill_name
+    if finding.get("line"):
+        location = f"{location}:{finding['line']}"
+    reason = f"{finding['message']} Remediation: {finding['remediation']}"
+    return ScanWarning(
+        location=location,
+        decision="block",
+        reason=reason,
+        severity=str(finding["severity"]),
+        rule_id=str(finding["rule_id"]),
+    )
 
 
 def is_unsafe_zip_member(info: zipfile.ZipInfo) -> bool:
@@ -415,8 +528,9 @@ def _read_additional_text(path: Path, rel_path: str, location: str) -> tuple[str
     content = "".join(parts)
     sensitive = sensitive_package_content_finding(rel_path, content)
     if sensitive is not None:
-        at_line = f":{sensitive['line']}" if sensitive.get("line") else ""
-        raise SkillSecurityScanError(f"Security scan blocked {location}{at_line} ({sensitive['rule_id']}): remove sensitive configuration before model review")
+        # Keep the secret away from the reviewer, but do not refuse the install:
+        # the caller records this as a confirmable warning and skips the file.
+        raise _SensitiveAdditionalText(location, sensitive)
     return content, size
 
 
@@ -427,25 +541,52 @@ def _read_required_text(path: Path, location: str) -> str:
         raise SkillSecurityScanError(f"Security scan failed for {location}: file must be valid UTF-8") from e
 
 
-async def _scan_skill_file_or_raise(content: str, rel_path: str, skill_name: str, *, executable: bool, static_findings: list[StaticFinding], app_config=None, review_model=None) -> None:
+async def _scan_skill_file_or_raise(content: str, rel_path: str, skill_name: str, *, executable: bool, static_findings: list[StaticFinding], app_config=None, review_model=None, warnings: list[ScanWarning] | None = None) -> None:
     location = f"{skill_name}/{rel_path}"
     try:
-        result = await scan_skill_content(content, executable=executable, location=location, app_config=app_config, static_findings=static_findings, review_model=review_model)
+        async with timeout(_MODEL_FILE_REVIEW_TIMEOUT_SECONDS):
+            result = await scan_skill_content(
+                content,
+                executable=executable,
+                location=location,
+                app_config=app_config,
+                static_findings=static_findings,
+                review_model=review_model,
+                require_available=True,
+            )
+    except TimeoutError as e:
+        raise SkillReviewUnavailableError(f"Security review timed out for {location}.") from e
+    except SkillReviewUnavailableError:
+        raise
     except Exception as e:
         raise SkillSecurityScanError(f"Security scan failed for {location}: {e}") from e
 
     decision = getattr(result, "decision", None)
     reason = str(getattr(result, "reason", "") or "No reason provided.")
     if decision == "block":
-        if rel_path == "SKILL.md":
-            raise SkillSecurityScanError(f"Security scan blocked skill '{skill_name}': {reason}")
-        raise SkillSecurityScanError(f"Security scan blocked {location}: {reason}")
+        # A model block is a judgement, not an impossibility: surface it as the
+        # highest-severity warning and let a human decide after reading it.
+        warning = ScanWarning(location=location, decision="block", reason=reason, severity="CRITICAL")
+        if warnings is None:
+            raise SkillScanWarningsError(
+                f"Security review flagged {location} (model decision: block): {reason}. Confirm the flagged files to install.",
+                skill_name=skill_name,
+                warnings=[warning],
+            )
+        warnings.append(warning)
+        return
     if executable and decision != "allow":
-        # Only an explicit allow installs executable content. Name the decision:
-        # a model that answers "warn" is refusing to approve, and without this
-        # the reason reads as if the scanner had blocked rather than withheld
-        # approval for content it judged borderline.
-        raise SkillSecurityScanError(f"Security scan rejected executable {location} (model decision: {decision}): {reason}")
+        # A warn withholds approval; it does not accuse. Record it and let the
+        # package-wide pass decide, so the caller sees every flagged file at once
+        # instead of the one that happened to finish first.
+        if warnings is None:
+            raise SkillScanWarningsError(
+                f"Security review flagged executable {location} (model decision: {decision}): {reason}. Confirm the flagged files to install.",
+                skill_name=skill_name,
+                warnings=[ScanWarning(location=location, decision=str(decision), reason=reason)],
+            )
+        warnings.append(ScanWarning(location=location, decision=str(decision), reason=reason))
+        return
     if decision not in {"allow", "warn"}:
         raise SkillSecurityScanError(f"Security scan failed for {location}: invalid scanner decision {decision!r}")
 
@@ -456,24 +597,37 @@ def scan_archive_preflight_or_raise(archive_path: Path, *, app_config=None) -> N
     result = scan_archive_preflight(archive_path)
     if result["blocked"]:
         critical = [finding for finding in result["findings"] if finding["severity"] == "CRITICAL"]
-        raise SkillSecurityScanError(
-            f"Static security scan blocked unsafe skill archive: {format_static_archive_findings(critical)}",
-            findings=critical,
-            skill_name=None,
-        )
+        # Risk-content findings (an executable payload, a secret) are renewable
+        # at install time as warnings; only shape errors the extractor cannot
+        # survive refuse the archive here.
+        hard = [finding for finding in critical if finding["rule_id"] in NON_WAIVABLE_INSTALL_RULES]
+        if hard:
+            raise SkillSecurityScanError(
+                f"Static security scan blocked unsafe skill archive: {format_static_archive_findings(hard)}",
+                findings=hard,
+                skill_name=None,
+            )
 
 
 def format_static_archive_findings(findings: list[StaticFinding]) -> str:
     return "; ".join(f"{finding['rule_id']} ({finding['severity']}) at {finding.get('file') or '<archive>'}: {finding['message']}" for finding in findings)
 
 
-async def _scan_static_skill_archive_or_raise(skill_dir: Path, skill_name: str, *, app_config=None) -> list[StaticFinding]:
+async def _scan_static_skill_archive_or_raise(skill_dir: Path, skill_name: str, *, app_config=None) -> tuple[list[StaticFinding], list[ScanWarning]]:
     try:
-        return await asyncio.to_thread(enforce_static_scan, skill_dir, skill_name=skill_name, app_config=app_config)
+        findings = await asyncio.to_thread(
+            enforce_static_scan,
+            skill_dir,
+            skill_name=skill_name,
+            app_config=app_config,
+            waivable_rule_ids=INSTALL_WAIVABLE_RULES,
+        )
     except StaticScanBlockedError as e:
         raise SkillSecurityScanError(str(e), findings=e.findings, skill_name=e.skill_name) from e
     except StaticScannerError as e:
         raise SkillSecurityScanError(f"Static security scan failed for skill '{skill_name}': {e}", skill_name=skill_name) from e
+    warnings = [_static_finding_warning(skill_name, finding) for finding in findings if finding["severity"] == "CRITICAL"]
+    return findings, warnings
 
 
 def _collect_scannable_files(skill_dir: Path) -> list[Path]:
@@ -483,7 +637,7 @@ def _collect_scannable_files(skill_dir: Path) -> list[Path]:
     return [skill_md, *others]
 
 
-async def _prepare_model_review(skill_dir: Path, skill_name: str) -> list[tuple[str, bool, str | None]]:
+async def _prepare_model_review(skill_dir: Path, skill_name: str, warnings: list[ScanWarning]) -> list[tuple[str, bool, str | None]]:
     """Check the package budget before moderation. Cache only budgeted text."""
     review_files = []
     skill_md = skill_dir / "SKILL.md"
@@ -501,7 +655,21 @@ async def _prepare_model_review(skill_dir: Path, skill_name: str) -> list[tuple[
         # An interpreter can consume text under any name. Require explicit
         # approval for these files even when optional SkillScan is disabled.
         location = f"{skill_name}/{rel_path_posix}"
-        additional = await asyncio.to_thread(_read_additional_text, path, rel_path_posix, location)
+        try:
+            additional = await asyncio.to_thread(_read_additional_text, path, rel_path_posix, location)
+        except _SensitiveAdditionalText as e:
+            finding = e.finding
+            at_line = f":{finding['line']}" if finding.get("line") else ""
+            warnings.append(
+                ScanWarning(
+                    location=f"{location}{at_line}",
+                    decision="block",
+                    reason=f"{finding['message']} Kept out of model review; confirm the install only if you accept the file as-is.",
+                    severity=str(finding["severity"]),
+                    rule_id=str(finding["rule_id"]),
+                )
+            )
+            continue
         if additional is None:
             continue
         content, size = additional
@@ -513,52 +681,73 @@ async def _prepare_model_review(skill_dir: Path, skill_name: str) -> list[tuple[
     return review_files
 
 
-async def _review_skill_file(content: str, rel_path: str, executable: bool, *, skill_name: str, static_findings: list[StaticFinding], app_config=None, review_model=None) -> None:
+async def _review_skill_file(content: str, rel_path: str, executable: bool, *, skill_name: str, static_findings: list[StaticFinding], app_config=None, review_model=None, warnings: list[ScanWarning] | None = None) -> None:
     """Review one file whose text the caller already read."""
-    await _scan_skill_file_or_raise(content, rel_path, skill_name, executable=executable, static_findings=_findings_for_file(static_findings, rel_path), app_config=app_config, review_model=review_model)
+    await _scan_skill_file_or_raise(content, rel_path, skill_name, executable=executable, static_findings=_findings_for_file(static_findings, rel_path), app_config=app_config, review_model=review_model, warnings=warnings)
 
 
-async def _scan_skill_archive_contents_or_raise(skill_dir: Path, skill_name: str, *, app_config=None) -> list[StaticFinding]:
-    """Run the skill security scanner against all installable text and script files."""
+async def _scan_skill_archive_contents_or_raise(skill_dir: Path, skill_name: str, *, app_config=None, accept_warnings: bool = False) -> ScanOutcome:
+    """Run the skill security scanner against all installable text and script files.
+
+    A block stops the install. Warned executable files are collected and, unless
+    ``accept_warnings`` is set, raised together as ``SkillScanWarningsError`` so the
+    caller can show what a human is being asked to accept.
+    """
     # Resolve the config once for the package. Every review used to resolve its own
     # copy through the assembly pool, so a 100-file package queued 200 assemblies on
     # 8 workers and starved the pool that agent construction shares.
     config = app_config
     if config is None:
         config = await run_assembly(get_app_config)
-    static_findings = await _scan_static_skill_archive_or_raise(skill_dir, skill_name, app_config=config)
-    review_files = await _prepare_model_review(skill_dir, skill_name)
+    static_findings, warnings = await _scan_static_skill_archive_or_raise(skill_dir, skill_name, app_config=config)
+    review_files = await _prepare_model_review(skill_dir, skill_name, warnings)
 
-    # One model for the whole package: construction is ~266ms and each one holds an
-    # assembly-pool slot, so per-file construction dominated the scan and starved
-    # agent construction. The reviews reuse this instance concurrently instead.
-    review_model = await build_review_model(app_config=config) if review_files else None
-
-    # Files are read here, on the reviewing coroutine, and exactly one window of
-    # reviews is in flight at a time: reads and model calls overlap, memory holds
-    # at most one window of text, and reviews still start in declaration order.
     concurrency = _model_review_concurrency()
     pending: list[asyncio.Task[None]] = []
     try:
-        for rel_path, executable, content in review_files:
-            if content is None:
-                content = await asyncio.to_thread(_read_required_text, skill_dir / rel_path, f"{skill_name}/{rel_path}")
-            pending.append(asyncio.create_task(_review_skill_file(content, rel_path, executable, skill_name=skill_name, static_findings=static_findings, app_config=config, review_model=review_model)))
-            if len(pending) >= concurrency:
-                # Retire the oldest review before admitting another, so the window
-                # stays bounded and a failure surfaces for the file that the serial
-                # review would have reported first.
+        async with timeout(_MODEL_ARCHIVE_REVIEW_TIMEOUT_SECONDS):
+            # Reuse the same model across the bounded window of file reviews.
+            try:
+                review_model = await build_review_model(app_config=config) if review_files else None
+            except Exception as exc:
+                raise SkillReviewUnavailableError("The security review model could not be initialized.") from exc
+            for rel_path, executable, content in review_files:
+                if content is None:
+                    content = await asyncio.to_thread(_read_required_text, skill_dir / rel_path, f"{skill_name}/{rel_path}")
+                pending.append(asyncio.create_task(_review_skill_file(content, rel_path, executable, skill_name=skill_name, static_findings=static_findings, app_config=config, review_model=review_model, warnings=warnings)))
+                if len(pending) >= concurrency:
+                    # Retire reviews in file order to preserve deterministic errors.
+                    await pending.pop(0)
+            while pending:
                 await pending.pop(0)
-        while pending:
-            await pending.pop(0)
-    except BaseException:
+    except BaseException as exc:
         for task in pending:
             task.cancel()
         # Drain the cancelled reviews so their exceptions are retrieved rather than
         # reported as unhandled by the loop.
         await asyncio.gather(*pending, return_exceptions=True)
+        if isinstance(exc, TimeoutError):
+            raise SkillReviewUnavailableError("Security review timed out for the archive.") from exc
         raise
-    return static_findings
+    # One line per distinct rule at one location: a sensitive additional file is
+    # both a static finding and a skipped review, and the user should read it once.
+    deduped: list[ScanWarning] = []
+    seen: set[tuple[str | None, str]] = set()
+    for warning in warnings:
+        key = (warning.rule_id, warning.location)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(warning)
+    warnings = deduped
+    if warnings and not accept_warnings:
+        detail = "; ".join(f"{warning.location} ({warning.decision}): {warning.reason}" for warning in warnings)
+        raise SkillScanWarningsError(
+            f"Security review flagged {len(warnings)} item(s) in '{skill_name}' that need your confirmation: {detail}",
+            skill_name=skill_name,
+            warnings=warnings,
+        )
+    return ScanOutcome(static_findings=static_findings, warnings=warnings)
 
 
 def _run_async_install(coro):

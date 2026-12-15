@@ -481,3 +481,59 @@ async def test_build_review_model_honours_the_configured_name(monkeypatch):
     assert built["name"] == "moderation-1"
     assert built["thinking_enabled"] is False
     assert built["attach_tracing"] is False
+
+
+# --- reasoning effort ------------------------------------------------------
+#
+# The default profile cannot disable thinking, so the profile's own effort
+# default (`high`) made every review a 7s round trip where 1.5s suffices for a
+# one-file JSON verdict. The effort is therefore pinned low, and the cache key
+# carries it: raising it later must not replay verdicts the deep pass never made.
+
+
+@pytest.mark.anyio
+async def test_review_model_asks_for_low_effort_by_default(monkeypatch):
+    from types import SimpleNamespace
+
+    from deerflow.skills.security_scanner import build_review_model
+
+    monkeypatch.delenv("DEER_FLOW_SKILL_SCAN_EFFORT", raising=False)
+    built = {}
+    monkeypatch.setattr(
+        "deerflow.skills.security_scanner.create_chat_model",
+        lambda **kwargs: built.update(kwargs) or SimpleNamespace(),
+    )
+
+    await build_review_model(app_config=SimpleNamespace(skill_evolution=SimpleNamespace(moderation_model_name=None)), attach_tracing=False)
+
+    assert built["reasoning_effort"] == "low"
+    assert built["thinking_enabled"] is False
+
+
+@pytest.mark.anyio
+async def test_review_model_effort_follows_the_environment(monkeypatch):
+    from types import SimpleNamespace
+
+    from deerflow.skills.security_scanner import build_review_model
+
+    monkeypatch.setenv("DEER_FLOW_SKILL_SCAN_EFFORT", "high")
+    built = {}
+    monkeypatch.setattr(
+        "deerflow.skills.security_scanner.create_chat_model",
+        lambda **kwargs: built.update(kwargs) or SimpleNamespace(),
+    )
+
+    await build_review_model(app_config=SimpleNamespace(skill_evolution=SimpleNamespace(moderation_model_name=None)), attach_tracing=False)
+
+    assert built["reasoning_effort"] == "high"
+
+
+@pytest.mark.anyio
+async def test_cache_key_covers_the_reasoning_effort(tmp_path, monkeypatch):
+    _enable_verdict_cache(monkeypatch, tmp_path)
+    model = _counting_env(monkeypatch)
+
+    await scan_skill_content(SKILL_CONTENT, executable=True, review_model=model, reasoning_effort="low")
+    await scan_skill_content(SKILL_CONTENT, executable=True, review_model=model, reasoning_effort="high")
+
+    assert model.calls == 2

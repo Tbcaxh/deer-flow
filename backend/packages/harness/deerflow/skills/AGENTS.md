@@ -89,21 +89,31 @@ their credentials and enabled state stay per user.
 ## Scanning
 
 - **SkillScan is deterministic and offline.** It runs before the model-based
-  scanner on `.skill` archives and on agent-managed skill writes. Evidence in a
-  finding is redacted.
+  scanner on `.skill` archives and agent-managed writes; finding evidence is
+  redacted.
 - **A rule change needs both directions tested.** Each rule has cases that must
-  trigger and look-alike cases that must stay quiet, for example a real API key
-  inside a Bearer header versus a placeholder. Keep regex alternatives disjoint,
-  and keep a later match attempt from starting inside text that an earlier attempt
-  already scanned, so that a long non-matching input costs linear time.
-- **The review core is read-only.** It does not import `app.*` and does not execute
-  the scripts of the skill it reviews.
-- **Latency is per file, not per byte.** One review is a model round trip (~12s)
-  and a package can hold a hundred files, so the installer builds one review model
-  per package, runs a bounded window of reviews and caches `allow` verdicts by
-  content. Key the cache on content, the executable flag, the findings and the
-  model name: without any one of them a verdict answers a question the reviewer
-  never saw. Never cache a refusal, never let a broken cache change a verdict.
+  trigger and look-alikes that must stay quiet — a real API key in a Bearer header
+  versus a placeholder. Keep regex alternatives disjoint and never restart a match
+  inside text an earlier attempt scanned, so a long non-match stays linear.
+- **The review core is read-only.** It imports no `app.*` and executes none of the
+  reviewed skill's scripts.
+- **Consent covers every finding; shape errors refuse.** The installer passes
+  `waivable_rule_ids` to `enforce_static_scan`: content `CRITICAL`s and model
+  `warn`/`block` raise `SkillScanWarningsError` (409 `skill_scan_warnings`),
+  installed via `accept_warnings` and recorded in `.scan-warnings.json`.
+  Archive-shape errors (traversal, nested `SKILL.md`, size/member limits,
+  binary members) stay non-waivable: nothing to consent to.
+- **A property of the bytes belongs to SkillScan.** Invisible-character runs drew
+  `block` on one upload and `warn` on the next because a model read them. If a
+  signal is countable, make it a rule: the verdict and its evidence stay stable.
+- **Latency is per file, not per byte.** One review is a model round trip (~7s at
+  the profile's own effort, ~1.5s at `low`) and a package can hold a hundred files,
+  so the installer builds one model per package, pins low effort, runs a bounded
+  window, retries a throttled call before the fail-closed policy decides, and
+  caches `allow` by content. Key the cache on content, the executable flag, the
+  findings, the model name and the effort: drop one and the verdict answers a
+  question the reviewer never saw. Never cache a refusal, never let a broken cache
+  change a verdict, and never turn a burst 429 into a block — that is a delay.
 
 ## Request-scoped secrets
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -27,14 +28,30 @@ logger = logging.getLogger(__name__)
 # Bump whenever the rubric, the prompt shape or the decision parsing changes: it
 # is part of the cache key, so a new rubric re-reviews everything instead of
 # replaying verdicts the old one produced.
-_VERDICT_CACHE_VERSION = 1
-# One model round trip costs ~12s (measured over a 102-file package), which is
-# why a review verdict is cached by content. Only ``allow`` is stored: a cached
-# allow cannot be stricter than the review that produced it, while a cached warn
-# or block would freeze an exception-shaped refusal and hide a later fix.
+_VERDICT_CACHE_VERSION = 2
+# One model round trip costs 7s at the default reasoning effort but only 1.5s at
+# ``low`` (measured on the same 6 KB file). The default profile cannot disable
+# thinking at all, so the effort knob is the only lever on the round trip: a
+# review answer is a short JSON verdict over one file, which low effort reaches
+# just as reliably as the profile default. Operators who would rather buy accuracy
+# than time set DEER_FLOW_SKILL_SCAN_EFFORT to the profile default (``high``).
+_MODERATION_EFFORT_DEFAULT = "low"
+# A throttled review is retried a few times before the fail-closed policy decides:
+# the delay is seconds, while a false "upload blocked" costs the operator a manual
+# review of a package nothing was wrong with.
+_RATE_LIMIT_RETRIES = 4
+_RATE_LIMIT_BACKOFF_BASE = 1.5
+_RATE_LIMIT_BACKOFF_MAX = 20.0
+# Only ``allow`` is cached: a cached allow cannot be stricter than the review that
+# produced it, while a cached warn or block would freeze an exception-shaped
+# refusal and hide a later fix.
 _CACHE_MAX_ENTRIES = 20_000
 _CACHE_PRUNE_EVERY = 256
 _cache_writes_since_prune = 0
+
+
+class SkillReviewUnavailableError(RuntimeError):
+    """The review service could not finish an archive review."""
 
 
 @dataclass(slots=True)
@@ -57,15 +74,26 @@ def _verdict_cache_enabled() -> bool:
     return os.environ.get("DEER_FLOW_SKILL_SCAN_CACHE", "").strip().lower() not in {"0", "off", "false", "no"}
 
 
-def _verdict_cache_key(content: str, *, executable: bool, model_name: str | None, static_findings: list[dict[str, Any]] | None) -> str:
+def _moderation_reasoning_effort() -> str:
+    """Resolve ``DEER_FLOW_SKILL_SCAN_EFFORT``; unknown values fall back to the default.
+
+    The value is never validated here: the model's reasoning contract already
+    demotes a token it does not accept (``effort_unsupported_value``) or drops it
+    entirely for a model without an effort policy, so the scanner forwards what
+    the operator asked for and lets that one place decide.
+    """
+    return os.environ.get("DEER_FLOW_SKILL_SCAN_EFFORT", "").strip() or _MODERATION_EFFORT_DEFAULT
+
+
+def _verdict_cache_key(content: str, *, executable: bool, model_name: str | None, static_findings: list[dict[str, Any]] | None, reasoning_effort: str | None = None) -> str:
     """Key on everything the prompt is built from, so a hit means "same question".
 
-    The deterministic findings are part of the prompt, so they are part of the
-    key: reusing a verdict that was reached with different context would answer a
-    question the reviewer never saw.
+    The deterministic findings and the reasoning effort are part of the question:
+    reusing a verdict that was reached with different context, or with a deeper
+    reasoning budget, would answer something the reviewer never saw.
     """
     digest = hashlib.sha256()
-    digest.update(f"v{_VERDICT_CACHE_VERSION}|exec={executable}|model={model_name or ''}\n".encode())
+    digest.update(f"v{_VERDICT_CACHE_VERSION}|exec={executable}|model={model_name or ''}|effort={reasoning_effort or ''}\n".encode())
     for finding in static_findings or []:
         digest.update(f"{finding.get('rule_id')}|{finding.get('severity')}|{finding.get('line')}\n".encode())
     digest.update(content.encode("utf-8"))
@@ -183,7 +211,68 @@ def _format_static_findings_context(static_findings: list[dict[str, Any]]) -> st
     return "\n".join(lines)
 
 
-async def build_review_model(*, app_config: AppConfig | None = None, attach_tracing: bool = True) -> Any:
+def _retry_after_seconds(exc: BaseException) -> float | None:
+    """Read the provider's own wait hint, if the error carries one."""
+    headers = getattr(getattr(exc, "response", None), "headers", None)
+    try:
+        raw = headers.get("retry-after") if headers is not None else None
+        return float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_retriable_call_error(exc: BaseException) -> bool:
+    """A throttled or transient review call is a delay, not a verdict.
+
+    Reviews run concurrently, so a burst can trip the provider's limit even though
+    the same request would succeed a second later. Letting that reach the
+    fail-closed policy turns one throttled call into a rejected package, which the
+    operator reads as "the upload failed" for no security reason.
+    """
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status in {408, 409, 425, 429, 500, 502, 503, 504, 529}:
+        return True
+    name = type(exc).__name__.lower()
+    return "ratelimit" in name or "timeout" in name or "apiconnection" in name
+
+
+async def _invoke_with_rate_limit_backoff(model: Any, rubric: str, prompt: str, invoke_config: dict[str, Any], *, location: str, redact_diagnostics: bool) -> Any:
+    """Call the reviewer, retrying throttled and transient failures with backoff.
+
+    The budget is deliberately short: a throttled review that never recovers must
+    still surface as the configured fail-closed verdict, not as a stalled upload.
+    """
+    attempt = 0
+    while True:
+        try:
+            return await model.ainvoke(
+                [
+                    {"role": "system", "content": rubric},
+                    {"role": "user", "content": prompt},
+                ],
+                config=invoke_config,
+            )
+        except Exception as exc:
+            if attempt >= _RATE_LIMIT_RETRIES or not _is_retriable_call_error(exc):
+                raise
+            hint = _retry_after_seconds(exc)
+            delay = hint if hint is not None else _RATE_LIMIT_BACKOFF_BASE * (2**attempt)
+            delay = min(delay, _RATE_LIMIT_BACKOFF_MAX)
+            attempt += 1
+            logger.info(
+                "Security review for %s failed (%s); retrying in %.1fs (attempt %d/%d)",
+                location,
+                type(exc).__name__,
+                delay,
+                attempt,
+                _RATE_LIMIT_RETRIES,
+            )
+            await asyncio.sleep(delay)
+
+
+async def build_review_model(*, app_config: AppConfig | None = None, attach_tracing: bool = True, reasoning_effort: str | None = None) -> Any:
     """Construct the moderation model once for a caller that reviews many files.
 
     Construction costs ~266ms and occupies a slot on the assembly pool that agent
@@ -193,7 +282,8 @@ async def build_review_model(*, app_config: AppConfig | None = None, attach_trac
     """
     config = app_config if app_config is not None else await run_assembly(get_app_config)
     model_name = config.skill_evolution.moderation_model_name
-    model_kwargs = {"thinking_enabled": False, "app_config": config, "attach_tracing": attach_tracing}
+    effort = reasoning_effort if reasoning_effort is not None else _moderation_reasoning_effort()
+    model_kwargs = {"thinking_enabled": False, "app_config": config, "attach_tracing": attach_tracing, "reasoning_effort": effort}
     if model_name:
         return await run_assembly(create_chat_model, name=model_name, **model_kwargs)
     return await run_assembly(create_chat_model, **model_kwargs)
@@ -209,6 +299,8 @@ async def scan_skill_content(
     attach_tracing: bool = True,
     redact_diagnostics: bool = False,
     review_model: Any | None = None,
+    reasoning_effort: str | None = None,
+    require_available: bool = False,
 ) -> ScanResult:
     """Screen skill content before it is written to disk.
 
@@ -240,12 +332,16 @@ async def scan_skill_content(
         if config is None:
             config = await run_assembly(get_app_config)
         model_name = config.skill_evolution.moderation_model_name
-        cache_key = _verdict_cache_key(content, executable=executable, model_name=model_name, static_findings=static_findings)
+        # A caller that supplies its own model already chose the effort; trusting
+        # the argument over the environment keeps the cache key honest for
+        # ``review_model``, where the built model cannot be inspected.
+        effort = reasoning_effort if reasoning_effort is not None else _moderation_reasoning_effort()
+        cache_key = _verdict_cache_key(content, executable=executable, model_name=model_name, static_findings=static_findings, reasoning_effort=effort)
         cached = _read_cached_allow(cache_key)
         if cached is not None:
             logger.debug("Security scan cache hit for %s", location)
             return cached
-        model_kwargs = {"thinking_enabled": False, "app_config": config, "attach_tracing": attach_tracing}
+        model_kwargs = {"thinking_enabled": False, "app_config": config, "attach_tracing": attach_tracing, "reasoning_effort": effort}
         model = review_model if review_model is not None else (await run_assembly(create_chat_model, name=model_name, **model_kwargs) if model_name else await run_assembly(create_chat_model, **model_kwargs))
         invoke_config: dict[str, Any] = {"run_name": "security_agent"}
         if attach_tracing:
@@ -266,13 +362,7 @@ async def scan_skill_content(
                 model_name=model_name,
                 environment=os.environ.get("DEER_FLOW_ENV") or os.environ.get("ENVIRONMENT"),
             )
-        response = await model.ainvoke(
-            [
-                {"role": "system", "content": rubric},
-                {"role": "user", "content": prompt},
-            ],
-            config=invoke_config,
-        )
+        response = await _invoke_with_rate_limit_backoff(model, rubric, prompt, invoke_config, location=location, redact_diagnostics=redact_diagnostics)
         model_responded = True
         raw = extract_response_text(getattr(response, "content", ""))
         parsed = _extract_json_object(raw)
@@ -287,7 +377,10 @@ async def scan_skill_content(
             logger.warning("Security scan produced unparseable output")
         else:
             logger.warning("Security scan produced unparseable output: %s", raw[:200])
-    except Exception:
+    except Exception as exc:
+        if require_available and not model_responded:
+            logger.warning("Skill archive review model call failed (%s)", type(exc).__name__)
+            raise SkillReviewUnavailableError("The security review model did not respond.") from exc
         logger.warning("Skill security scan model call failed; applying configured fail-closed/fail-open policy", exc_info=not redact_diagnostics)
 
     if model_responded:

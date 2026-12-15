@@ -358,6 +358,13 @@ export const enUS: Translations = {
     communityTitle: "Bring a skill from the community",
     communityDescription:
       "Import a .skill or .zip package to manage and use it under My skills.",
+    templatesHint:
+      "Pick a template: it opens a new chat with the prompt filled in. Add your own case, and the agent builds the skill with skill-creator.",
+    templatesLoading: "Loading skill templates…",
+    templatesFailed: "Templates are unavailable right now. You can still import a package.",
+    templateAdd: "Add",
+    templateView: "View",
+    templateAddedBadge: "In My skills",
     skillEnabled: "Enable skill",
     manage: "Manage",
   },
@@ -2317,7 +2324,7 @@ export const enUS: Translations = {
       testAndAdd: (count) => `Test and add (${count})`,
       title: "Models",
       description:
-        "Manage shared models available to users. Models from the server configuration are read-only.",
+        "Manage shared models available to users. Models declared in config.yaml can be edited and disabled too: the edit is stored in the admin catalog, never written back to the server configuration file.",
       adminOnly:
         "Only administrators can manage shared models. This feature is unavailable in demos.",
       add: "Add model",
@@ -2325,13 +2332,22 @@ export const enUS: Translations = {
       failed: "Could not complete the request.",
       reload: "Reload",
       empty: "No models configured.",
-      yaml: "Server configuration · read-only",
+      yaml: "Server configuration",
       enabled: "Enabled",
       disabled: "Disabled",
+      overridden: "edited",
       conflict: "This name is reserved by the server configuration.",
       edit: "Edit model",
       enable: "Enable",
       disable: "Disable",
+      configDescription:
+        "Edits are stored in the admin catalog and never written back to config.yaml. Adapter, request parameters and reasoning settings keep the file's values; use “Reset to server configuration” to undo.",
+      configEndpointHint: "Blank keeps the server configuration",
+      configKeepKey: "Blank keeps the saved or server configuration key",
+      resetConfig: "Reset to server configuration",
+      resetConfigConfirm:
+        "Discard every edit to this model and restore the config.yaml settings?",
+      resetConfigDone: "Restored the server configuration",
       formDescription:
         "Choose a provider and enter its API key and model ID. Testing sends a short streaming tool-call request and may incur provider charges.",
       provider: "Provider",
@@ -2870,13 +2886,25 @@ export const enUS: Translations = {
       installAdminRequired:
         "Admin privileges are required to install agent skills.",
       installFromFile: "Install skill package",
-      installingArchive: "Installing...",
+      installingArchive: "Uploading and reviewing…",
+      installReviewUnavailable:
+        "Skill security review timed out or is unavailable. Check the review model connection and try again.",
       invalidArchive: "Choose a file with the .skill or .zip extension.",
       archiveTooLarge: "The skill archive must be 100 MiB or smaller.",
       installFailed: "Failed to install the skill archive.",
       installAlreadyExists: "This skill already exists",
       installAlreadyExistsHint:
         "A skill with the same name is already in your skills. Open it from the list, or rename the skill and package it again.",
+      scanWarningTitle: "These findings need your confirmation",
+      scanWarningIntro:
+        "The security review flagged {count} item(s) for your judgement. They install and run with the skill once you confirm — read each one first.",
+      scanWarningConfirm: "I understand, install",
+      scanWarningCancel: "Not now",
+      scanWarningAccepted:
+        "Installed “{name}” with {count} confirmed finding(s).",
+      scanWarningBadge: "Contains confirmed findings",
+      scanWarningBadgeHint:
+        "Flagged items were confirmed by a human at install time. Open the skill for details.",
       deleteSkill: "Delete",
       deleteSkillTitle: "Delete this skill?",
       deleteSuccess: "Deleted “{name}”.",

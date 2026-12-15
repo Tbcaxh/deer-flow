@@ -116,6 +116,7 @@ import {
 } from "@/core/sidecar";
 import { parseSlashSkillReference } from "@/core/skills";
 import { useSkills } from "@/core/skills/hooks";
+import type { TemplateDraft } from "@/core/skills/template-prompt";
 import { DEFAULT_MAX_SUGGESTIONS } from "@/core/suggestions/api";
 import { useSuggestionsConfig } from "@/core/suggestions/hooks";
 import {
@@ -348,6 +349,8 @@ export function InputBox({
   agentReasoning,
   knowledgeScopeControl,
   initialValue,
+  initialPrompt,
+  onInitialPromptApplied,
   onContextChange,
   onFollowupsVisibilityChange,
   onGoalChange,
@@ -400,6 +403,9 @@ export function InputBox({
   /** Optional knowledge-scope control rendered directly after mode. */
   knowledgeScopeControl?: React.ReactNode;
   initialValue?: string;
+  /** Replace the draft once when the user opens a community skill template. */
+  initialPrompt?: TemplateDraft | null;
+  onInitialPromptApplied?: () => void;
   onContextChange?: (
     // Explicit selections contain only the fields changed by that action,
     // never the whole thread-resolved context (which may override the account).
@@ -520,6 +526,8 @@ export function InputBox({
   const { data: uploadLimits } = useUploadLimits(threadId);
   const promptRootRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingInitialPromptRef = useRef<TemplateDraft | null>(null);
+  const appliedInitialPromptRef = useRef<string | null>(null);
   const inlineSkillTextRef = useRef<HTMLSpanElement | null>(null);
   const inlineSkillComposingRef = useRef(false);
   const suggestionPlaceholderRef = useRef<{
@@ -1214,6 +1222,8 @@ export function InputBox({
     pendingDraftSubmissionRef.current = null;
     acceptedDraftRef.current = null;
     latestDraftRef.current = null;
+    pendingInitialPromptRef.current = null;
+    appliedInitialPromptRef.current = null;
     invalidateDraftSaveTimer();
     return () => {
       composerLifetimeRef.current += 1;
@@ -1310,6 +1320,33 @@ export function InputBox({
   ]);
 
   useEffect(() => {
+    if (!initialPrompt) {
+      appliedInitialPromptRef.current = null;
+      pendingInitialPromptRef.current = null;
+      return;
+    }
+    if (
+      hydratedDraftKey !== draftKey ||
+      appliedInitialPromptRef.current === initialPrompt.text
+    ) {
+      return;
+    }
+    appliedInitialPromptRef.current = initialPrompt.text;
+    pendingInitialPromptRef.current = initialPrompt;
+    promptHistoryIndexRef.current = null;
+    promptHistoryDraftRef.current = "";
+    setConversationReferences([]);
+    setSuggestionPlaceholder(initialPrompt.text);
+    setTextInput(initialPrompt.text);
+  }, [
+    draftKey,
+    hydratedDraftKey,
+    initialPrompt,
+    setSuggestionPlaceholder,
+    setTextInput,
+  ]);
+
+  useEffect(() => {
     if (hydratedDraftKey !== draftKey) {
       return;
     }
@@ -1329,6 +1366,30 @@ export function InputBox({
       }
     };
   }, [draftKey, hydratedDraftKey, scheduleDraftSave, textInput.value]);
+
+  useEffect(() => {
+    const pending = pendingInitialPromptRef.current;
+    if (!pending || pending.text !== textInput.value) {
+      return;
+    }
+    pendingInitialPromptRef.current = null;
+    const textarea = textareaRef.current;
+    if (pending.selection && textarea?.value === pending.text) {
+      textarea.focus();
+      textarea.setSelectionRange(
+        pending.selection.start,
+        pending.selection.end,
+      );
+    }
+    flushLatestDraft(draftKey);
+    onInitialPromptApplied?.();
+  }, [
+    draftKey,
+    flushLatestDraft,
+    initialPrompt,
+    onInitialPromptApplied,
+    textInput.value,
+  ]);
 
   useEffect(() => {
     const goalRequestState = goalRequestStateRef.current;

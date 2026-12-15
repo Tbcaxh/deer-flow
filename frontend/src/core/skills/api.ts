@@ -2,7 +2,15 @@ import { fetch } from "@/core/api/fetcher";
 import { getBackendBaseURL } from "@/core/config";
 
 import { isErrorDetailRecord, readSkillErrorDetail } from "./error-detail";
-import type { Skill, SkillLoadDiagnostic, SkillSubmission } from "./type";
+import type {
+  Skill,
+  SkillLoadDiagnostic,
+  SkillScanWarning,
+  SkillSubmission,
+  SkillTemplate,
+} from "./type";
+
+export type { SkillScanWarning };
 
 // Keep this in lockstep with `_MAX_SKILL_ARCHIVE_UPLOAD_BYTES` in
 // `backend/app/gateway/routers/skills.py`; nginx and Ingress allow 101 MiB so
@@ -20,33 +28,70 @@ export interface SkillSecurityFinding {
 
 export class SkillRequestError extends Error {
   readonly status: number;
+  readonly code?: string;
   readonly skillName?: string;
   readonly findings: SkillSecurityFinding[];
+  readonly scanWarnings: SkillScanWarning[];
 
   constructor(
     status: number,
     message: string,
     options: {
+      code?: string;
       skillName?: string;
       findings?: SkillSecurityFinding[];
+      scanWarnings?: SkillScanWarning[];
     } = {},
   ) {
     super(message);
     this.name = "SkillRequestError";
     this.status = status;
+    this.code = options.code;
     this.skillName = options.skillName;
     this.findings = options.findings ?? [];
+    this.scanWarnings = options.scanWarnings ?? [];
   }
 
   get isAdminRequired(): boolean {
     return this.status === 403;
   }
+
+  /**
+   * The reviewer flagged items for a human to judge, so the install waits for
+   * confirmation. Not a rejection: resend with `acceptWarnings` once the
+   * operator has read the list.
+   */
+  get needsWarningConsent(): boolean {
+    return this.status === 409 && this.scanWarnings.length > 0;
+  }
 }
 
 interface SkillErrorDetail {
   message: string;
+  code?: string;
   skillName?: string;
   findings: SkillSecurityFinding[];
+  scanWarnings: SkillScanWarning[];
+}
+
+function parseScanWarnings(value: unknown): SkillScanWarning[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((candidate) => {
+    if (typeof candidate !== "object" || candidate === null) return [];
+    const warning = candidate as Record<string, unknown>;
+    if (typeof warning.location !== "string") return [];
+    return [
+      {
+        location: warning.location,
+        decision:
+          typeof warning.decision === "string" ? warning.decision : "warn",
+        reason: typeof warning.reason === "string" ? warning.reason : "",
+        severity:
+          typeof warning.severity === "string" ? warning.severity : "HIGH",
+        rule_id: typeof warning.rule_id === "string" ? warning.rule_id : null,
+      },
+    ];
+  });
 }
 
 function parseSecurityFindings(value: unknown): SkillSecurityFinding[] {
@@ -96,19 +141,22 @@ export function formatSkillSecurityFindings(
 async function readErrorDetail(response: Response): Promise<SkillErrorDetail> {
   const detail = await readSkillErrorDetail(response);
   if (typeof detail === "string") {
-    return { message: detail, findings: [] };
+    return { message: detail, findings: [], scanWarnings: [] };
   }
   if (isErrorDetailRecord(detail) && typeof detail.message === "string") {
     return {
       message: detail.message,
+      code: typeof detail.code === "string" ? detail.code : undefined,
       skillName:
         typeof detail.skill_name === "string" ? detail.skill_name : undefined,
       findings: parseSecurityFindings(detail.findings),
+      scanWarnings: parseScanWarnings(detail.warnings),
     };
   }
   return {
     message: `HTTP ${response.status}${response.statusText ? `: ${response.statusText}` : ""}`,
     findings: [],
+    scanWarnings: [],
   };
 }
 
@@ -330,11 +378,13 @@ export async function withdrawSkillSubmission(
 export interface InstallSkillRequest {
   thread_id: string;
   path: string;
+  accept_warnings?: boolean;
 }
 export interface InstallSkillResponse {
   success: boolean;
   skill_name: string;
   message: string;
+  scan_warnings?: SkillScanWarning[];
 }
 
 export async function installSkill(
@@ -352,7 +402,7 @@ export async function installSkill(
     const detail = await readErrorDetail(response);
     // Surface authorization failures so callers can show an admin-only hint
     // instead of a generic failure.
-    if (response.status === 403) {
+    if (response.status === 403 || detail.scanWarnings.length > 0) {
       throw new SkillRequestError(response.status, detail.message, detail);
     }
     // Other HTTP errors keep the existing soft-failure contract.
@@ -368,12 +418,16 @@ export async function installSkill(
 
 export async function uploadSkillArchive(
   archive: File,
+  options: { acceptWarnings?: boolean } = {},
 ): Promise<InstallSkillResponse> {
   const formData = new FormData();
   formData.append("archive", archive);
 
+  // A query flag, not a form field: the bounded multipart parser accepts exactly
+  // one file part and no fields, so a second part would fail as a malformed body.
+  const query = options.acceptWarnings ? "?accept_warnings=true" : "";
   const response = await fetch(
-    `${getBackendBaseURL()}/api/skills/install/upload`,
+    `${getBackendBaseURL()}/api/skills/install/upload${query}`,
     {
       method: "POST",
       body: formData,
@@ -385,7 +439,9 @@ export async function uploadSkillArchive(
     if (
       response.status === 403 ||
       response.status === 413 ||
-      detail.findings.length > 0
+      detail.code === "skill_review_unavailable" ||
+      detail.findings.length > 0 ||
+      detail.scanWarnings.length > 0
     ) {
       throw new SkillRequestError(response.status, detail.message, detail);
     }
@@ -397,4 +453,23 @@ export async function uploadSkillArchive(
   }
 
   return response.json();
+}
+
+/**
+ * Load the built-in community templates with their installed state.
+ *
+ * The catalog is product content served by the Gateway, so it stays in one
+ * place: a template's prompt text and the skill name used for the "already
+ * added" match cannot drift between builds.
+ */
+export async function loadSkillTemplates(): Promise<SkillTemplate[]> {
+  const response = await fetch(
+    `${getBackendBaseURL()}/api/skills/community/templates`,
+  );
+  if (!response.ok) {
+    const detail = await readErrorDetail(response);
+    throw new SkillRequestError(response.status, detail.message, detail);
+  }
+  const json = (await response.json()) as { templates?: SkillTemplate[] };
+  return json.templates ?? [];
 }
