@@ -1,0 +1,229 @@
+/* Palette definitions only. Page components reference these semantic tokens. */
+:root {
+  --pms-on-accent: #ffffff;
+  --pms-text: #202938;
+  --pms-canvas: #f5f7fa;
+  --pms-primary: #4f5ed7;
+  --pms-success: #27865b;
+  --pms-shadow-xs: 0 1px 2px rgb(16 24 40 / 0.04);
+  --pms-shadow-sm: 0 1px 2px rgb(16 24 40 / 0.04), 0 4px 12px rgb(16 24 40 / 0.04);
+  --pms-shadow-md: 0 12px 32px rgb(16 24 40 / 0.10), 0 2px 8px rgb(16 24 40 / 0.06);
+  --pms-tone-4: #7095e8;
+  --pms-tone-5: #a3baf0;
+  --pms-tone-6: #c5d4f5;
+  --pms-tone-7: #dce5fa;
+  --pms-tone-8: #eff3fc;
+  --pms-tone-9: #315ec1;
+  --pms-tone-10: #4c596b;
+  --pms-tone-11: #6c7889;
+  --pms-tone-12: #e1e6ed;
+  --pms-tone-13: #ebeff4;
+  --pms-tone-14: #f5f7fa;
+  --pms-tone-15: #d3dae4;
+  --pms-sidebar: #18202d;
+  --pms-sidebar-text: #f4f6fa;
+  --pms-tone-18: #e5e8ef;
+  --pms-tone-19: #98a2b3;
+  --pms-surface: white;
+  --pms-tone-21: #8b98aa;
+  --pms-sidebar-muted: #aab5c5;
+  --pms-sidebar-active: #2b3b60;
+  --pms-sidebar-indicator: #a8b5ff;
+  --pms-sidebar-hover: #232f42;
+  --pms-sidebar-border: #2d3747;
+  --pms-tone-28: #657184;
+  --pms-tone-29: #9aa9bd;
+  --pms-tone-30: #eaf0fc;
+  --pms-tone-31: #5374b8;
+  --pms-tone-32: #7a8597;
+  --pms-tone-33: #465368;
+  --pms-tone-34: #7b879a;
+  --pms-tone-35: #e4e7ee;
+  --pms-tone-36: #758195;
+  --pms-tone-37: #96ade1;
+  --pms-tone-38: #edf2fc;
+  --pms-tone-39: #6482bf;
+  --pms-tone-40: #7c8798;
+  --pms-tone-41: #fafafa;
+  --pms-tone-42: #f5f8ff;
+  --pms-tone-43: #68758a;
+  --pms-tone-44: #3b4960;
+  --pms-tone-45: #8590a2;
+  --pms-tone-46: #eff2f7;
+  --pms-tone-47: #69778c;
+  --pms-tone-48: #e1e6ee;
+  --pms-tone-49: #7c899c;
+  --pms-dialog-shadow: #25344d1a;
+  --pms-tone-51: #fafbfd;
+  --pms-tone-52: #e4e8ef;
+  --pms-transparent: transparent;
+  --pms-tone-54: #7898df;
+  --pms-login-canvas: #f3f5f9;
+  --pms-tone-56: #e0e5ee;
+  --pms-tone-57: #c66070;
+  color-scheme: light;
+}
+html.dark {
+  --pms-text: #e5eaf2;
+  --pms-canvas: #151a23;
+  --pms-primary: #7689ed;
+  --pms-success: #6ab798;
+  --pms-shadow-xs: 0 1px 2px rgb(0 0 0 / 0.18);
+  --pms-shadow-sm: 0 1px 2px rgb(0 0 0 / 0.20), 0 4px 12px rgb(0 0 0 / 0.12);
+  --pms-shadow-md: 0 12px 32px rgb(0 0 0 / 0.36), 0 2px 8px rgb(0 0 0 / 0.24);
+  --pms-tone-4: #6588ca;
+  --pms-tone-5: #4d69a0;
+  --pms-tone-6: #344a75;
+  --pms-tone-7: #2b3c60;
+  --pms-tone-8: #27334c;
+  --pms-tone-9: #a0bafa;
+  --pms-tone-10: #c9d3e3;
+  --pms-tone-11: #9aa8bd;
+  --pms-tone-12: #333d4b;
+  --pms-tone-13: #2b3441;
+  --pms-tone-14: #27303d;
+  --pms-tone-15: #3b4655;
+  --pms-sidebar: #111720;
+  --pms-sidebar-text: #e4eaf4;
+  --pms-tone-18: #353e4e;
+  --pms-tone-19: #9aa8bd;
+  --pms-surface: #202733;
+  --pms-tone-21: #9aa8bd;
+  --pms-sidebar-muted: #bac6d8;
+  --pms-sidebar-active: #344867;
+  --pms-sidebar-indicator: #93b5ff;
+  --pms-sidebar-hover: #2c3a50;
+  --pms-sidebar-border: #374458;
+  --pms-tone-28: #9aa8bd;
+  --pms-tone-29: #9aa8bd;
+  --pms-tone-30: #2d3b55;
+  --pms-tone-31: #9aa8bd;
+  --pms-tone-32: #9aa8bd;
+  --pms-tone-33: #c9d3e3;
+  --pms-tone-34: #9aa8bd;
+  --pms-tone-35: #353e4e;
+  --pms-tone-36: #9aa8bd;
+  --pms-tone-37: #9aa8bd;
+  --pms-tone-38: #2d3b55;
+  --pms-tone-39: #9aa8bd;
+  --pms-tone-40: #9aa8bd;
+  --pms-tone-41: #353e4e;
+  --pms-tone-42: #353e4e;
+  --pms-tone-43: #9aa8bd;
+  --pms-tone-44: #c9d3e3;
+  --pms-tone-45: #9aa8bd;
+  --pms-tone-46: #353e4e;
+  --pms-tone-47: #9aa8bd;
+  --pms-tone-48: #353e4e;
+  --pms-tone-49: #9aa8bd;
+  --pms-dialog-shadow: #00000040;
+  --pms-tone-51: #353e4e;
+  --pms-tone-52: #353e4e;
+  --pms-transparent: transparent;
+  --pms-tone-54: #9aa8bd;
+  --pms-login-canvas: #181d26;
+  --pms-tone-56: #353e4e;
+  --pms-tone-57: #9aa8bd;
+  color-scheme: dark;
+}
+
+:root {
+  --pms-icon-blue: #5B8FF9;
+  --pms-icon-green: #40BFA0;
+  --pms-icon-pink: #E582AB;
+  --pms-icon-orange: #F29B58;
+  --pms-icon-purple: #AD85E8;
+}
+html[data-accent="green"] {
+  --pms-primary: #298562;
+}
+html[data-accent="pink"] {
+  --pms-primary: #c64e88;
+}
+html[data-accent="orange"] {
+  --pms-primary: #bc691e;
+}
+html[data-accent="purple"] {
+  --pms-primary: #895ec4;
+}
+html.dark[data-accent="green"] {
+  --pms-primary: #6bc7a3;
+}
+html.dark[data-accent="pink"] {
+  --pms-primary: #ec94bd;
+}
+html.dark[data-accent="orange"] {
+  --pms-primary: #eeb26c;
+}
+html.dark[data-accent="purple"] {
+  --pms-primary: #bda2ed;
+}
+html[data-accent] {
+  --pms-tone-4: color-mix(in srgb, var(--pms-primary) 70%, var(--pms-surface));
+  --pms-tone-5: color-mix(in srgb, var(--pms-primary) 50%, var(--pms-surface));
+  --pms-tone-6: color-mix(in srgb, var(--pms-primary) 30%, var(--pms-surface));
+  --pms-tone-7: color-mix(in srgb, var(--pms-primary) 20%, var(--pms-surface));
+  --pms-tone-8: color-mix(in srgb, var(--pms-primary) 10%, var(--pms-surface));
+  --pms-tone-9: var(--pms-primary);
+  --pms-tone-30: var(--pms-tone-8);
+  --pms-tone-31: var(--pms-primary);
+  --pms-tone-37: var(--pms-tone-5);
+  --pms-tone-38: var(--pms-tone-8);
+  --pms-tone-39: var(--pms-primary);
+  --pms-tone-42: var(--pms-tone-8);
+  --pms-tone-54: var(--pms-primary);
+  --pms-sidebar-active: color-mix(
+    in srgb,
+    var(--pms-primary) 30%,
+    var(--pms-sidebar)
+  );
+  --pms-sidebar-indicator: var(--pms-tone-4);
+}
+.icon-blue.icon-blue {
+  color: var(--pms-icon-blue);
+}
+.icon-green.icon-green {
+  color: var(--pms-icon-green);
+}
+.icon-pink.icon-pink {
+  color: var(--pms-icon-pink);
+}
+.icon-orange.icon-orange {
+  color: var(--pms-icon-orange);
+}
+.icon-purple.icon-purple {
+  color: var(--pms-icon-purple);
+}
+
+/* ---------------------------------------------------------------------------
+   语义化令牌（Semantic tokens）
+   页面只引用这一层，不直接绑定具体色阶数字，便于换肤与统一调整。
+   这些别名在 :root 定义一次即可，内部引用的 tone 变量会在暗色主题下自动重算。
+   --------------------------------------------------------------------------- */
+:root {
+  /* 表面 */
+  --pms-surface-muted: var(--pms-tone-14);
+  --pms-surface-sunken: var(--pms-tone-13);
+  --pms-surface-hover: var(--pms-tone-14);
+  --pms-surface-selected: var(--pms-tone-8);
+
+  /* 描边 */
+  --pms-border: var(--pms-tone-35);
+  --pms-border-subtle: var(--pms-tone-13);
+  --pms-border-strong: var(--pms-tone-15);
+
+  /* 文本 */
+  --pms-text-secondary: var(--pms-tone-11);
+  --pms-text-tertiary: var(--pms-tone-19);
+
+  /* 圆角 */
+  --pms-radius-xs: 4px;
+  --pms-radius-sm: 6px;
+  --pms-radius-md: 8px;
+  --pms-radius-lg: 12px;
+  --pms-radius-xl: 16px;
+
+  /* 动效 */
+  --pms-transition-fast: 0.15s ease;
+  --pms-transition-base: 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}

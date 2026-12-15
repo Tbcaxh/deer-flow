@@ -1,0 +1,8 @@
+[data-sort-insert]{position:relative;background:var(--el-color-primary-light-9);}
+[data-sort-insert="before"]{box-shadow:inset 0 3px var(--el-color-primary);}
+[data-sort-insert="after"]{box-shadow:inset 0 -3px var(--el-color-primary);}
+tr[data-sort-insert="before"]>td{box-shadow:inset 0 3px var(--el-color-primary);background:var(--el-color-primary-light-9);}
+tr[data-sort-insert="after"]>td{box-shadow:inset 0 -3px var(--el-color-primary);background:var(--el-color-primary-light-9);}
+
+[data-sort-axis="x"][data-sort-insert="before"]{box-shadow:inset 3px 0 var(--el-color-primary);}
+[data-sort-axis="x"][data-sort-insert="after"]{box-shadow:inset -3px 0 var(--el-color-primary);}
